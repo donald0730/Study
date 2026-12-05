@@ -1,0 +1,1 @@
+content = open("src/prompts.py", encoding="utf-8").read()  && echo start = content.find("PAGE_TEACH_PROMPT = \"\"\"") >> fix_prompt.py ^&^& echo end = content.find("ANSWER_CHECK_PROMPT = \"\"\"")  && echo lines = []  && echo lines.append("PAGE_TEACH_PROMPT = \"\"\"") >> fix_prompt.py

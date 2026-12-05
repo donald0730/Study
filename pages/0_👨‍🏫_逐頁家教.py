@@ -1,0 +1,389 @@
+# -*- coding: utf-8 -*-
+"""
+逐頁家教頁面 (Page-by-Page Tutor)
+
+嚴格遵守規則：
+1. 逐頁進行：每次只講 1-2 頁（或 1 個核心觀念），講完必須停下來。
+2. 雙語對照：中文講解 + 英文關鍵字保留英文。
+3. 互動練習：每頁後出一題英文小練習，等待作答並批改後才能下一頁。
+4. 章節總結：整章結束後給 Key Takeaways + 2-3 題原創英文 MC。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime
+import streamlit as st
+from typing import List, Optional
+
+from src.pdf_parser import load_and_chunk_pdf, PDFChunk, merge_chunks_for_llm
+from src.deepseek_client import DeepSeekClient
+from src.database import StudyDB
+from src.prompts import (
+    SYSTEM_ROLE,
+    KNOWLEDGE_MAP_PROMPT,
+    SYSTEM_ROLE_TUTOR,
+    PAGE_TEACH_PROMPT,
+    ANSWER_CHECK_PROMPT,
+    CHAPTER_REVIEW_PROMPT,
+)
+
+
+def render_tutor_markdown(content: str) -> None:
+    """Render model output without collapsing single line breaks."""
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
+    st.markdown(normalized.replace("\n", "  \n"))
+
+
+st.set_page_config(page_title="逐頁家教", page_icon="👨‍🏫", layout="wide")
+
+if "tutor" not in st.session_state:
+    st.session_state.tutor = {
+        "active": False,
+        "phase": "selecting",
+        "pdf_record_id": None,
+        "lecture_num": 1,
+        "chunks": [],
+        "current_page_idx": 0,
+        "teaching_content": "",
+        "user_answer": "",
+        "feedback": "",
+        "chapter_review": "",
+        "chat_session_id": None,
+    }
+
+T = st.session_state.tutor
+
+with st.sidebar:
+    st.header("📚 選擇講義")
+    db = st.session_state.db
+
+    records = db.get_all_pdf_records()
+    selected_id = None
+    if records:
+        options = {f"{r['filename']} (ID {r['id']})": r["id"] for r in records}
+        selected_label = st.selectbox("已上傳的課件", list(options.keys()))
+        selected_id = options[selected_label]
+    else:
+        st.info("尚無上傳課件，請先到主頁上傳 PDF。")
+
+    uploaded_file = st.file_uploader("或上傳新的 PDF", type=["pdf"])
+    if uploaded_file is not None:
+        import tempfile
+        from pathlib import Path
+        import os
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(uploaded_file.read())
+            tmp_path = tmp.name
+
+        try:
+            chunks_tmp = load_and_chunk_pdf(tmp_path, source_name=uploaded_file.name)
+            uploads_dir = Path("data/uploads")
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            saved_path = uploads_dir / uploaded_file.name
+            with open(saved_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
+
+            # 檢查是否已有相同檔名的課件（防重複上傳）
+            existing_rec = db.get_pdf_record_by_filename(uploaded_file.name)
+            if existing_rec:
+                st.warning(
+                    f"⚠️ 課件「{uploaded_file.name}」已經上傳過（上傳日期：{existing_rec['upload_date'][:10]}）"
+                )
+                selected_id = existing_rec["id"]
+                st.info(f"📂 已載入現有課件：{existing_rec['filename']}")
+            else:
+                pdf_record_id = db.save_pdf_record(
+                    filename=uploaded_file.name,
+                    file_path=str(saved_path),
+                    total_pages=len(chunks_tmp),
+                    subject="未分類",
+                )
+                selected_id = pdf_record_id
+                st.success(f"已上傳：{uploaded_file.name}（共 {len(chunks_tmp)} 頁）")
+        except Exception as exc:
+            st.error(f"上傳失敗：{exc}")
+        finally:
+            os.unlink(tmp_path)
+
+    resume_clicked = False
+    if selected_id is not None:
+        selected_record = db.get_pdf_record(selected_id)
+        if selected_record:
+            last_page = max(1, int(selected_record.get("last_page") or 1))
+            resume_clicked = st.button(
+                f"🔄 繼續上次進度：第 {last_page} 頁",
+                use_container_width=True,
+            )
+
+    st.divider()
+    api_key = st.text_input(
+        "DeepSeek API Key",
+        type="password",
+        value=st.session_state.get("deepseek_api_key", os.getenv("DEEPSEEK_API_KEY", "")),
+    )
+    if api_key:
+        st.session_state.deepseek_api_key = api_key
+        try:
+            T["deepseek_client"] = DeepSeekClient(api_key=api_key)
+            st.success("API Key 已設定")
+        except Exception as exc:
+            st.error(f"初始化失敗：{exc}")
+
+    st.divider()
+    st.header("🗺️ 知識圖譜")
+    if records:
+        km_pdf_id = st.selectbox(
+            "選擇課件生成知識圖譜",
+            options=[r["id"] for r in records],
+            format_func=lambda x: next((r["filename"] for r in records if r["id"] == x), ""),
+            key="km_pdf_select",
+        )
+    else:
+        km_pdf_id = None
+
+    if km_pdf_id and st.button("🧠 生成知識圖譜", key="generate_km", use_container_width=True):
+        if "deepseek_client" not in T or T["deepseek_client"] is None:
+            st.error("請先輸入 DeepSeek API Key")
+        else:
+            rec = db.get_pdf_record(km_pdf_id)
+            if rec:
+                chunks_loaded = load_and_chunk_pdf(rec["file_path"], source_name=rec["filename"])
+                context = merge_chunks_for_llm(chunks_loaded)
+                with st.spinner("AI 正在生成知識圖譜，請稍候..."):
+                    user_prompt = KNOWLEDGE_MAP_PROMPT.format(context=context)
+                    km = T["deepseek_client"].chat(
+                        system_prompt=SYSTEM_ROLE,
+                        user_prompt=user_prompt,
+                        temperature=0.3,
+                        max_tokens=4000,
+                    )
+                db.save_knowledge_map(pdf_record_id=km_pdf_id, content_md=km)
+                st.success(f"✅ 已生成知識圖譜：{rec['filename']}")
+                st.markdown(km)
+
+    start_clicked = st.button("🚀 開始逐頁學習", type="primary", use_container_width=True)
+    if start_clicked or resume_clicked:
+        if selected_id is None:
+            st.error("請先選擇或上傳講義")
+        elif "deepseek_client" not in T or T["deepseek_client"] is None:
+            st.error("請先輸入 DeepSeek API Key")
+        else:
+            rec = db.get_pdf_record(selected_id)
+            chunks_loaded = load_and_chunk_pdf(rec["file_path"], source_name=rec["filename"])
+            start_page = min(max(1, int(rec.get("last_page") or 1)), len(chunks_loaded))
+            m = re.search(r"Lecture\s*[-_]?\s*(\d+)", rec["filename"], re.IGNORECASE)
+            lecture_num = int(m.group(1)) if m else 1
+
+            # 建立 Chat History 會話
+            chat_session_id = db.save_chat_session(
+                pdf_record_id=selected_id,
+                session_name=f"{rec['filename']} - 逐頁家教 Lecture {lecture_num} {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            )
+
+            T.update(
+                active=True,
+                phase="teaching",
+                pdf_record_id=selected_id,
+                lecture_num=lecture_num,
+                chunks=chunks_loaded,
+                current_page_idx=start_page - 1,
+                teaching_content="",
+                user_answer="",
+                feedback="",
+                chapter_review="",
+                chat_session_id=chat_session_id,
+            )
+            st.rerun()
+
+st.title("👨‍🏫 逐頁家教")
+
+if not T["active"]:
+    st.info("👈 請從左側選擇講義，設定 API Key 後點擊「開始逐頁學習」。")
+    st.stop()
+
+chunks: List[PDFChunk] = T["chunks"]
+total_pages = len(chunks)
+current_idx = T["current_page_idx"]
+
+if current_idx >= total_pages:
+    T["phase"] = "review"
+
+if T["phase"] == "teaching":
+    page = chunks[current_idx]
+    lecture_num = T["lecture_num"]
+
+    if not T["teaching_content"]:
+        with st.spinner(f"家教正在準備第 {current_idx + 1} 頁..."):
+            context = f"[第 {page.page} 頁]\n{page.text}\n"
+            user_prompt = PAGE_TEACH_PROMPT.format(
+                current_page=page.page,
+                total_pages=total_pages,
+                lecture_num=lecture_num,
+                page_text=context,
+            )
+            teaching = T["deepseek_client"].chat(
+                system_prompt=SYSTEM_ROLE_TUTOR,
+                user_prompt=user_prompt,
+                temperature=0.2,
+                max_tokens=2500,
+            )
+            T["teaching_content"] = teaching
+
+            # 儲存為 Chat History（逐頁教學）
+            if T.get("chat_session_id"):
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="user",
+                    content=f"請講解第 {page.page} 頁內容",
+                )
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="assistant",
+                    content=teaching,
+                )
+
+    st.markdown(f"### 📄 Lecture {lecture_num}, Page {page.page} / {total_pages}")
+    render_tutor_markdown(T["teaching_content"])
+    st.divider()
+
+    st.subheader("✍️ 你的答案")
+    user_input = st.text_area(
+        "請用英文回答上方練習題",
+        value=T["user_answer"],
+        key=f"tutor_answer_{current_idx}",
+        height=120,
+    )
+    T["user_answer"] = user_input
+
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        if st.button("📤 提交並批改", type="primary", use_container_width=True):
+            if not T["user_answer"].strip():
+                st.warning("請先輸入答案")
+            else:
+                T["phase"] = "checking"
+                st.rerun()
+    with col2:
+        if st.button("⏭️ 跳過此頁（不推薦）", use_container_width=True):
+            next_idx = T["current_page_idx"] + 1
+            if next_idx < total_pages:
+                db.update_last_page(T["pdf_record_id"], chunks[next_idx].page)
+            T["current_page_idx"] = next_idx
+            T["teaching_content"] = ""
+            T["user_answer"] = ""
+            T["feedback"] = ""
+            st.rerun()
+
+elif T["phase"] == "checking":
+    page = chunks[current_idx]
+    lecture_num = T["lecture_num"]
+
+    if not T["feedback"]:
+        with st.spinner("家教正在批改你的答案..."):
+            check_prompt = ANSWER_CHECK_PROMPT.format(
+                question=T["teaching_content"],
+                user_answer=T["user_answer"],
+                correct_answer="請根據本頁內容判斷並給出正確參考答案",
+            )
+            feedback = T["deepseek_client"].chat(
+                system_prompt=SYSTEM_ROLE_TUTOR,
+                user_prompt=check_prompt,
+                temperature=0.3,
+                max_tokens=1500,
+            )
+            T["feedback"] = feedback
+            db.update_last_page(T["pdf_record_id"], page.page)
+
+            # 儲存為 Chat History（批改答案）
+            if T.get("chat_session_id"):
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="user",
+                    content=T["user_answer"],
+                )
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="assistant",
+                    content=feedback,
+                )
+
+    st.markdown(f"### 📄 Lecture {lecture_num}, Page {page.page} / {total_pages}")
+    st.markdown("#### 🔍 批改結果")
+    render_tutor_markdown(T["feedback"])
+    st.divider()
+
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        if st.button("➡️ 下一頁", type="primary", use_container_width=True):
+            next_idx = T["current_page_idx"] + 1
+            if next_idx < total_pages:
+                db.update_last_page(T["pdf_record_id"], chunks[next_idx].page)
+            T["current_page_idx"] = next_idx
+            T["teaching_content"] = ""
+            T["user_answer"] = ""
+            T["feedback"] = ""
+            T["phase"] = "teaching"
+            st.rerun()
+    with col2:
+        if st.button("🔁 重答此題", use_container_width=True):
+            T["phase"] = "teaching"
+            T["user_answer"] = ""
+            T["feedback"] = ""
+            st.rerun()
+
+elif T["phase"] == "review":
+    lecture_num = T["lecture_num"]
+
+    if not T["chapter_review"]:
+        with st.spinner("家教正在準備章節複習題..."):
+            all_text = "\n".join(
+                f"[第 {c.page} 頁]\n{c.text}\n" for c in chunks
+            )
+            user_prompt = CHAPTER_REVIEW_PROMPT.format(
+                lecture_num=lecture_num,
+                all_pages_text=all_text[:12000],
+            )
+            review = T["deepseek_client"].chat(
+                system_prompt=SYSTEM_ROLE_TUTOR,
+                user_prompt=user_prompt,
+                temperature=0.4,
+                max_tokens=3000,
+            )
+            T["chapter_review"] = review
+
+            # 儲存為 Chat History（章節複習）
+            if T.get("chat_session_id"):
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="user",
+                    content=f"請為 Lecture {lecture_num} 生成章節複習題",
+                )
+                db.save_chat_message(
+                    session_id=T["chat_session_id"],
+                    role="assistant",
+                    content=review,
+                )
+
+    st.markdown(f"## 🎓 Lecture {lecture_num} 章節複習")
+    render_tutor_markdown(T["chapter_review"])
+    st.divider()
+
+    if st.button("✅ 完成本章學習", type="primary", use_container_width=True):
+        T["phase"] = "completed"
+        st.rerun()
+
+elif T["phase"] == "completed":
+    st.success(f"🎉 Lecture {T['lecture_num']} 已全部學習完畢！")
+    st.balloons()
+    if st.button("🔙 返回選擇講義", use_container_width=True):
+        T.update(
+            active=False,
+            phase="selecting",
+            current_page_idx=0,
+            teaching_content="",
+            chapter_review="",
+        )
+        st.rerun()

@@ -1,0 +1,67 @@
+# AI 自學與 PDF 課件解構 App (Phase 1 MVP)
+
+專為大學生設計的高效率 AI 自學與 PDF 課件解構 App，解決「沒時間上課、100頁厚重 PDF 看不懂、傳統 AI 總結太水」的痛點。
+
+## 技術棧
+- 前端：Python Streamlit
+- PDF 處理：pypdf / pdfplumber
+- AI 引擎：DeepSeek API (OpenAI SDK 相容格式)
+- 語言：繁體中文
+
+## 安裝與執行
+
+```powershell
+# 1. 建立虛擬環境
+python -m venv .venv
+
+# 2. 啟動虛擬環境 (PowerShell)
+.venv\Scripts\Activate.ps1
+
+# 3. 安裝依賴
+pip install -r requirements.txt
+
+# 4. 設定環境變數
+copy .env.example .env
+# 請用記事本打開 .env，填入您的 DeepSeek API Key
+
+# 5. 啟動 App
+streamlit run app.py
+```
+
+## Supabase 逐頁進度欄位
+
+若 Supabase 已經建立 `pdf_records`，請在 Supabase SQL Editor 執行一次以下 SQL，新增逐頁學習進度欄位並刷新 API schema cache：
+
+```sql
+ALTER TABLE pdf_records ADD COLUMN IF NOT EXISTS last_page INTEGER DEFAULT 1;
+NOTIFY pgrst, 'reload schema';
+```
+
+雲端部署可在 Streamlit Secrets 設定 `DEEPSEEK_API_KEY`、`SUPABASE_URL` 和 `SUPABASE_ANON_KEY`。有 Supabase 設定時，App 會預設連線雲端資料庫，並預填 DeepSeek API Key；未設定時則使用本機 SQLite。
+
+```toml
+DEEPSEEK_API_KEY = "your-deepseek-api-key"
+SUPABASE_URL = "https://your-project.supabase.co"
+SUPABASE_ANON_KEY = "your-supabase-anon-key"
+```
+
+## 核心功能 (Phase 1)
+1. **PDF 深度解析**：上傳課件 PDF，自動萃取文字與切塊，保留頁碼來源追蹤。
+2. **全景知識圖譜**：DeepSeek 產生每個章節的核心定義、公式、邏輯推導、3 個刁鑽陷阱，拒絕籌筆一擋而過的摘要。
+3. **蘇格拉底深度展開**：點擊任意知識點，AI 用大白話或比喻解釋，最後留一個反問問題確認理解。
+4. **考前自測卷**：自動生成選擇題與觀念問答題，附詳細解析與出處頁碼。
+
+## 資料夾結構
+```
+ai_selfstudy_app/
+├── app.py
+├── requirements.txt
+├── .env.example
+├── .gitignore
+├── README.md
+└── src/
+    ├── __init__.py
+    ├── pdf_parser.py
+    ├── deepseek_client.py
+    └── prompts.py
+```
