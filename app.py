@@ -7,6 +7,7 @@ import os
 import re
 from datetime import datetime
 from typing import List
+from uuid import uuid4
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -21,6 +22,7 @@ from src.prompts import (
 )
 from src.database import StudyDB
 from src.supabase_db import SupabaseDB
+from src.quiz import format_quiz_questions_for_history, parse_quiz_response
 
 # ---------------------------------------------------------------------------
 # 頁面設定
@@ -301,7 +303,6 @@ with st.sidebar:
                         )
                         st.session_state["current_chat_session_id"] = chat_session_id
 
-                    os.unlink(tmp_path)
                     st.success(
                         f"已完成解構：{uploaded_file.name}（共 {len(chunks)} 個頁面切塊）"
                     )
@@ -413,50 +414,102 @@ else:
     # --- Tab 3: 考前自測 ---
     with tab3:
         st.subheader("📝 考前自測卷")
-        st.write("根據上傳的課件內容自動生成模擬考題，幫您抓出盲點。")
+        st.write("題目與選項全英文。按 A/B/C/D 作答後，才會顯示答案及中英解析。")
 
         if st.button("生成自測題目", type="primary", use_container_width=True):
+            st.session_state.pop("quiz_questions", None)
+            st.session_state.pop("quiz_answers", None)
             with st.spinner("AI 正在出題中..."):
                 context = merge_chunks_for_llm(st.session_state.chunks)
                 user_prompt = QUIZ_PROMPT.format(context=context)
-                quiz = st.session_state.deepseek_client.chat(
+                quiz_response = st.session_state.deepseek_client.chat(
                     system_prompt=SYSTEM_ROLE,
                     user_prompt=user_prompt,
                     temperature=0.4,
                     max_tokens=3500,
                 )
-            st.session_state["quiz"] = quiz
+            try:
+                questions = parse_quiz_response(quiz_response)
+            except ValueError as exc:
+                st.error(f"自測題生成失敗：{exc}")
+            else:
+                st.session_state["quiz_questions"] = questions
+                st.session_state["quiz_answers"] = {}
+                st.session_state["quiz_run_id"] = uuid4().hex
 
-            # 儲存 Quiz 到資料庫
-            if st.session_state.current_pdf_record_id:
-                # 這裡簡單估算分數為 0（使用者尚未作答），先記錄會話
-                quiz_session_id = st.session_state.db.save_quiz_session(
-                    pdf_record_id=st.session_state.current_pdf_record_id,
-                    score=0,
-                    total=0,
-                )
-                st.session_state["quiz_session_id"] = quiz_session_id
+                if st.session_state.current_pdf_record_id:
+                    quiz_session_id = st.session_state.db.save_quiz_session(
+                        pdf_record_id=st.session_state.current_pdf_record_id,
+                        score=0,
+                        total=0,
+                    )
+                    st.session_state["quiz_session_id"] = quiz_session_id
 
-                # 儲存為 Chat History（考前自測）
-                session_name = f"{st.session_state.pdf_name} - 考前自測 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-                chat_session_id = st.session_state.db.save_chat_session(
-                    pdf_record_id=st.session_state.current_pdf_record_id,
-                    session_name=session_name,
-                )
-                st.session_state.db.save_chat_message(
-                    session_id=chat_session_id,
-                    role="user",
-                    content="請根據課件內容生成考前自測題目。",
-                )
-                st.session_state.db.save_chat_message(
-                    session_id=chat_session_id,
-                    role="assistant",
-                    content=quiz,
-                )
-                st.session_state["current_chat_session_id"] = chat_session_id
+                    session_name = f"{st.session_state.pdf_name} - 考前自測 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+                    chat_session_id = st.session_state.db.save_chat_session(
+                        pdf_record_id=st.session_state.current_pdf_record_id,
+                        session_name=session_name,
+                    )
+                    st.session_state.db.save_chat_message(
+                        session_id=chat_session_id,
+                        role="user",
+                        content="Generate an English multiple-choice practice quiz.",
+                    )
+                    st.session_state.db.save_chat_message(
+                        session_id=chat_session_id,
+                        role="assistant",
+                        content=format_quiz_questions_for_history(questions),
+                    )
+                    st.session_state["current_chat_session_id"] = chat_session_id
 
-        if "quiz" in st.session_state and st.session_state["quiz"]:
-            st.markdown(st.session_state["quiz"])
+        if st.session_state.get("quiz_questions"):
+            questions = st.session_state["quiz_questions"]
+            answers = st.session_state["quiz_answers"]
+            run_id = st.session_state["quiz_run_id"]
+
+            for index, question in enumerate(questions):
+                st.markdown(f"### Question {index + 1}")
+                st.markdown(question["question"])
+                selected_option = answers.get(index)
+
+                for label in ("A", "B", "C", "D"):
+                    if st.button(
+                        f"{label}. {question['options'][label]}",
+                        key=f"quiz_{run_id}_{index}_{label}",
+                        use_container_width=True,
+                        disabled=selected_option is not None,
+                    ):
+                        updated_answers = dict(answers)
+                        updated_answers[index] = label
+                        st.session_state["quiz_answers"] = updated_answers
+                        st.rerun()
+
+                if selected_option is not None:
+                    correct_option = question["correct_option"]
+                    correct_text = question["options"][correct_option]
+                    if selected_option == correct_option:
+                        st.success(f"Correct — {correct_option}. {correct_text}")
+                    else:
+                        st.error(
+                            f"Not quite. Correct answer: {correct_option}. {correct_text}"
+                        )
+
+                    st.markdown("**Explanation (English)**")
+                    st.write(question["explanation_en"])
+                    st.markdown("**中文解析**")
+                    st.write(question["explanation_zh"])
+                    if question["source_page"]:
+                        st.caption(f"Source page: {question['source_page']}")
+
+                st.divider()
+
+            if answers:
+                score = sum(
+                    answers[index] == question["correct_option"]
+                    for index, question in enumerate(questions)
+                    if index in answers
+                )
+                st.metric("Score so far", f"{score}/{len(answers)}")
 
 
 # ---------------------------------------------------------------------------

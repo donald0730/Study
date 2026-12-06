@@ -82,24 +82,36 @@ DEEP_DIVE_PROMPT = """使用者對以下知識點感到不懂或覺得說明太�
 ...
 """
 
-QUIZ_PROMPT = """請根據以下課件內容，自動生成一份「高難度考前自測卷」。
+QUIZ_PROMPT = """Create exactly 5 challenging but fair original multiple-choice questions based only on the lecture content below.
 
-內容：
+Lecture content:
 {context}
 
-請生成：
-## 📝 考前自測卷
+Return only valid JSON matching this shape, with no Markdown fences or extra text:
+{{
+  "questions": [
+    {{
+      "question": "An exam-style question written entirely in English.",
+      "options": {{
+        "A": "An English answer choice.",
+        "B": "An English answer choice.",
+        "C": "An English answer choice.",
+        "D": "An English answer choice."
+      }},
+      "correct_option": "A",
+      "explanation_en": "Explain why the correct choice is right and why the distractors are wrong, in English.",
+      "explanation_zh": "用繁體中文解釋正確選項，並說明其他選項錯在哪裡。",
+      "source_page": "The relevant lecture page number."
+    }}
+  ]
+}}
 
-### 第一部分：選擇題（共 5 題）
-每題包含：題目、四個選項 (A/B/C/D)、正確答案、詳細解析（為什麼其他選項錯誤）、出處頁碼。
-
-### 第二部分：觀念問答題（共 3 題）
-每題包含：題目、參考答案要點、評分標準、出處頁碼。
-
-### 第三部分：錯誤觀念澄清
-列出學生最容易混淆的 3 個概念對比（例如：A vs B），說明關鍵差異。
-
-使用繁體中文，題目難度要「刁鑽但公平」，能抓出讀者的盲點。
+Requirements:
+- The question and all four options must be written only in English. Do not include Chinese translations in them.
+- Do not put the answer or explanation in the question or options.
+- Keep explanations in separate fields: English in explanation_en and Traditional Chinese in explanation_zh.
+- correct_option must be exactly one letter: A, B, C, or D.
+- Include exactly 5 questions. Do not add short-answer questions, an answer key, summaries, or extra fields outside the JSON.
 """
 
 # ---------------------------------------------------------------------------
