@@ -11,6 +11,13 @@ _STATUS_RE = re.compile(r"^STATUS:\s*(TEACH|NO_CONTENT)\s*$")
 _MAX_PAGES_PER_TURN = 4
 
 
+def _metadata_line(line: str) -> str:
+    normalized = line.strip()
+    while normalized.startswith(">"):
+        normalized = normalized[1:].lstrip()
+    return normalized.strip("`*_ ")
+
+
 @dataclass
 class TeachingOutput:
     content: str
@@ -36,20 +43,26 @@ def parse_teaching_output(
         raise ValueError("At least one page is required to parse a teaching response.")
 
     lines = response.strip().splitlines()
-    nonempty_indexes = [index for index, line in enumerate(lines) if line.strip()]
-    coverage_index = nonempty_indexes[0] if nonempty_indexes else -1
-    status_index = nonempty_indexes[1] if len(nonempty_indexes) > 1 else -1
+    coverage_index = -1
+    status_index = -1
+    coverage_match = None
+    status_match = None
+    metadata_indexes = set()
+    for index, line in enumerate(lines):
+        normalized = _metadata_line(line)
+        line_coverage_match = _COVERAGE_RE.fullmatch(normalized)
+        line_status_match = _STATUS_RE.fullmatch(normalized)
+        if line_coverage_match:
+            metadata_indexes.add(index)
+            if coverage_match is None:
+                coverage_index = index
+                coverage_match = line_coverage_match
+        if line_status_match:
+            metadata_indexes.add(index)
+            if status_match is None:
+                status_index = index
+                status_match = line_status_match
 
-    coverage_match = (
-        _COVERAGE_RE.fullmatch(lines[coverage_index].strip())
-        if coverage_index >= 0
-        else None
-    )
-    status_match = (
-        _STATUS_RE.fullmatch(lines[status_index].strip())
-        if status_index >= 0
-        else None
-    )
     warning = ""
     covered_end_idx = start_idx
 
@@ -79,11 +92,10 @@ def parse_teaching_output(
         covered_end_idx = start_idx
         warning = "AI 未能標示本輪內容狀態；請核對講解是否有實質內容。"
 
-    body_start = status_index + 1 if status_match else 0
     body = "\n".join(
         line
-        for line in lines[body_start:]
-        if not line.strip().startswith(("COVERED_PAGES:", "STATUS:"))
+        for index, line in enumerate(lines)
+        if index not in metadata_indexes and line.strip() not in ("```", "~~~")
     ).strip()
     if no_content or not body:
         covered_end_idx = start_idx

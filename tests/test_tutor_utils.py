@@ -28,6 +28,23 @@ class TutorUtilsTests(unittest.TestCase):
         self.assertFalse(output.no_content)
         self.assertEqual(output.warning, "")
 
+    def test_metadata_after_intro_and_markdown_still_confirms_grouped_teaching(self):
+        output = parse_teaching_output(
+            "以下是本輪教學。\n"
+            "**COVERED_PAGES: 3-4**\n"
+            "`STATUS: TEACH`\n"
+            "把這幾頁的步驟連起來解釋。",
+            build_page_window(self.chunks, 2),
+            start_idx=2,
+        )
+
+        self.assertEqual(output.covered_end_idx, 3)
+        self.assertIn("把這幾頁的步驟連起來解釋。", output.content)
+        self.assertNotIn("COVERED_PAGES:", output.content)
+        self.assertNotIn("STATUS:", output.content)
+        self.assertFalse(output.no_content)
+        self.assertEqual(output.warning, "")
+
     def test_title_only_result_never_claims_following_pages_as_covered(self):
         output = parse_teaching_output(
             "COVERED_PAGES: 3-5\nSTATUS: NO_CONTENT\n",
