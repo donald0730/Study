@@ -28,7 +28,11 @@ class AppRuntimeTests(unittest.TestCase):
                 "pdf_record_id": "7",
                 "current_page_idx": "2",
                 "current_page_number": "3",
+                "current_unit_end_idx": "4",
+                "current_unit_end_page": "5",
                 "total_pages": "5",
+                "no_content": True,
+                "coverage_warning": "Check the page range",
                 "teaching_content": "Saved lesson",
                 "user_answer": "Saved answer",
                 "page_chat": [
@@ -47,6 +51,12 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(state.quiz_answers, {0: "B"})
         self.assertNotIn("quiz_questions", state)
         self.assertEqual(state.tutor["phase"], "checking")
+        self.assertEqual(state.tutor["current_unit_end_idx"], 4)
+        self.assertEqual(state.tutor["current_unit_end_page"], 5)
+        self.assertTrue(state.tutor["no_content"])
+        self.assertEqual(
+            state.tutor["coverage_warning"], "Check the page range"
+        )
         self.assertEqual(state.tutor["teaching_content"], "Saved lesson")
         self.assertEqual(state.tutor["user_answer"], "Saved answer")
         self.assertEqual(
@@ -64,6 +74,9 @@ class AppRuntimeTests(unittest.TestCase):
             tutor={
                 "active": True,
                 "teaching_content": "Saved lesson",
+                "current_unit_end_idx": 4,
+                "current_unit_end_page": 5,
+                "no_content": True,
                 "page_chat": [{"role": "user", "content": "Follow-up"}],
             },
         )
@@ -74,6 +87,9 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["auth_token"], "signed-token")
         self.assertEqual(snapshot["home"]["knowledge_map"], "Saved map")
         self.assertEqual(snapshot["tutor"]["teaching_content"], "Saved lesson")
+        self.assertEqual(snapshot["tutor"]["current_unit_end_idx"], 4)
+        self.assertEqual(snapshot["tutor"]["current_unit_end_page"], 5)
+        self.assertTrue(snapshot["tutor"]["no_content"])
         self.assertEqual(
             snapshot["tutor"]["page_chat"],
             [{"role": "user", "content": "Follow-up"}],

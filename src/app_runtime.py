@@ -41,6 +41,8 @@ _TUTOR_FIELDS = (
     "lecture_num",
     "current_page_idx",
     "current_page_number",
+    "current_unit_end_idx",
+    "current_unit_end_page",
     "total_pages",
     "pdf_filename",
     "teaching_content",
@@ -50,6 +52,9 @@ _TUTOR_FIELDS = (
     "chat_session_id",
     "page_chat",
     "followup_error",
+    "no_content",
+    "coverage_warning",
+    "progress_warning",
 )
 
 _TUTOR_DEFAULTS = {
@@ -60,6 +65,8 @@ _TUTOR_DEFAULTS = {
     "chunks": [],
     "current_page_idx": 0,
     "current_page_number": 1,
+    "current_unit_end_idx": 0,
+    "current_unit_end_page": 1,
     "total_pages": 0,
     "pdf_filename": "",
     "teaching_content": "",
@@ -69,6 +76,9 @@ _TUTOR_DEFAULTS = {
     "chat_session_id": None,
     "page_chat": [],
     "followup_error": "",
+    "no_content": False,
+    "coverage_warning": "",
+    "progress_warning": "",
     "deepseek_client": None,
 }
 
@@ -155,7 +165,20 @@ def _restore_snapshot(snapshot: Dict[str, Any]) -> None:
     tutor["current_page_number"] = max(
         1, _as_int(tutor.get("current_page_number"), 1) or 1
     )
+    tutor["current_unit_end_page"] = max(
+        1, _as_int(tutor.get("current_unit_end_page"), tutor["current_page_number"])
+        or tutor["current_page_number"],
+    )
     tutor["total_pages"] = max(0, _as_int(tutor.get("total_pages"), 0) or 0)
+    tutor["current_unit_end_idx"] = max(
+        tutor["current_page_idx"],
+        _as_int(tutor.get("current_unit_end_idx"), tutor["current_page_idx"])
+        or tutor["current_page_idx"],
+    )
+    if tutor["total_pages"] and tutor["current_page_idx"] < tutor["total_pages"]:
+        tutor["current_unit_end_idx"] = min(
+            tutor["current_unit_end_idx"], tutor["total_pages"] - 1
+        )
     if not isinstance(tutor.get("pdf_filename"), str):
         tutor["pdf_filename"] = ""
     if not isinstance(tutor.get("active"), bool):
@@ -166,9 +189,13 @@ def _restore_snapshot(snapshot: Dict[str, Any]) -> None:
         "feedback",
         "chapter_review",
         "followup_error",
+        "coverage_warning",
+        "progress_warning",
     ):
         if not isinstance(tutor.get(field), str):
             tutor[field] = ""
+    if not isinstance(tutor.get("no_content"), bool):
+        tutor["no_content"] = False
     page_chat = tutor.get("page_chat")
     if isinstance(page_chat, list):
         tutor["page_chat"] = [
