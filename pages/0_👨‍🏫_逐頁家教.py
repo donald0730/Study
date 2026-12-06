@@ -11,11 +11,10 @@
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime
 import streamlit as st
-from typing import List, Optional
+from typing import List
 
 from src.pdf_parser import load_and_chunk_pdf_bytes, PDFChunk, merge_chunks_for_llm
 from src.deepseek_client import DeepSeekClient
@@ -53,6 +52,10 @@ if "tutor" not in st.session_state:
     }
 
 T = st.session_state.tutor
+if not st.session_state.get("_deepseek_key_is_user_provided", False):
+    st.session_state.deepseek_api_key = ""
+    T["deepseek_client"] = None
+    st.session_state._deepseek_key_is_user_provided = True
 
 with st.sidebar:
     st.header("📚 選擇講義")
@@ -118,15 +121,20 @@ with st.sidebar:
     api_key = st.text_input(
         "DeepSeek API Key",
         type="password",
-        value=st.session_state.get("deepseek_api_key", os.getenv("DEEPSEEK_API_KEY", "")),
+        value=st.session_state.get("deepseek_api_key", ""),
+        placeholder="Enter your own DeepSeek API key",
+        help="每位使用者自行輸入；金鑰只保留在目前的 Streamlit session。",
     )
+    st.session_state.deepseek_api_key = api_key
     if api_key:
-        st.session_state.deepseek_api_key = api_key
         try:
             T["deepseek_client"] = DeepSeekClient(api_key=api_key)
             st.success("API Key 已設定")
         except Exception as exc:
+            T["deepseek_client"] = None
             st.error(f"初始化失敗：{exc}")
+    else:
+        T["deepseek_client"] = None
 
     st.divider()
     st.header("🗺️ 知識圖譜")

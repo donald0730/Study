@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 from openai import OpenAI
@@ -17,10 +16,10 @@ class DeepSeekClient:
         api_key: Optional[str] = None,
         base_url: str = "https://api.deepseek.com",
     ):
-        self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
+        self.api_key = api_key.strip() if api_key else ""
         if not self.api_key:
             raise ValueError(
-                "未設定 DEEPSEEK_API_KEY。請在 .env 檔或 Streamlit 側邊欄輸入您的 DeepSeek API Key。"
+                "請在 Streamlit 側邊欄輸入您自己的 DeepSeek API Key。"
             )
         self.client = OpenAI(api_key=self.api_key, base_url=base_url)
         self.model = "deepseek-chat"

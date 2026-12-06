@@ -20,13 +20,14 @@ python -m venv .venv
 # 3. 安裝依賴
 pip install -r requirements.txt
 
-# 4. 設定環境變數
+# 4. 設定 Supabase 環境變數（選用）
 copy .env.example .env
-# 請用記事本打開 .env，填入您的 DeepSeek API Key
 
 # 5. 啟動 App
 streamlit run app.py
 ```
+
+每位使用者在 App 側邊欄自行輸入自己的 DeepSeek API Key。金鑰只保留在該使用者目前的 Streamlit session，不要放入 `.env`、Streamlit Secrets 或 GitHub。
 
 ## Supabase 逐頁進度欄位
 
@@ -37,10 +38,9 @@ ALTER TABLE pdf_records ADD COLUMN IF NOT EXISTS last_page INTEGER DEFAULT 1;
 NOTIFY pgrst, 'reload schema';
 ```
 
-雲端部署可在 Streamlit Secrets 設定 `DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY` 和 `APP_PASSWORD`。有 Supabase 設定時，App 會預設連線雲端資料庫，並預填 DeepSeek API Key；未設定時則使用本機 SQLite。
+雲端部署只需在 Streamlit Secrets 設定 `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY` 和 `APP_PASSWORD`。不要設定共用的 `DEEPSEEK_API_KEY`；使用者會在 App 內輸入自己的 key。有 Supabase 設定時，App 會預設連線雲端資料庫；未設定時則使用本機 SQLite。
 
 ```toml
-DEEPSEEK_API_KEY = "your-deepseek-api-key"
 SUPABASE_URL = "https://your-project.supabase.co"
 SUPABASE_ANON_KEY = "your-supabase-anon-key"
 SUPABASE_SERVICE_ROLE_KEY = "your-supabase-service-role-key"

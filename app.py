@@ -38,9 +38,6 @@ load_dotenv()
 # ---------------------------------------------------------------------------
 # Session State 初始化
 # ---------------------------------------------------------------------------
-deepseek_api_key = st.secrets.get(
-    "DEEPSEEK_API_KEY", os.getenv("DEEPSEEK_API_KEY", "")
-)
 supabase_url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL", ""))
 supabase_key = st.secrets.get("SUPABASE_ANON_KEY", os.getenv("SUPABASE_ANON_KEY", ""))
 supabase_storage_key = st.secrets.get(
@@ -48,7 +45,7 @@ supabase_storage_key = st.secrets.get(
 )
 
 if "deepseek_api_key" not in st.session_state:
-    st.session_state.deepseek_api_key = deepseek_api_key
+    st.session_state.deepseek_api_key = ""
 if "db_source" not in st.session_state:
     st.session_state.db_source = (
         "Supabase" if supabase_url and supabase_key else "SQLite"
@@ -61,6 +58,10 @@ if "pdf_name" not in st.session_state:
     st.session_state.pdf_name: str = ""
 if "deepseek_client" not in st.session_state:
     st.session_state.deepseek_client = None
+if not st.session_state.get("_deepseek_key_is_user_provided", False):
+    st.session_state.deepseek_api_key = ""
+    st.session_state.deepseek_client = None
+    st.session_state._deepseek_key_is_user_provided = True
 if "db" not in st.session_state:
     if st.session_state.db_source == "Supabase":
         try:
@@ -143,15 +144,19 @@ with st.sidebar:
         "DeepSeek API Key",
         type="password",
         value=st.session_state.deepseek_api_key,
-        help="請輸入您的 DeepSeek API Key，或在 .env 檔案中設定 DEEPSEEK_API_KEY。",
+        placeholder="Enter your own DeepSeek API key",
+        help="每位使用者自行輸入；金鑰只保留在目前的 Streamlit session。",
     )
+    st.session_state.deepseek_api_key = api_key
     if api_key:
-        st.session_state.deepseek_api_key = api_key
         try:
             st.session_state.deepseek_client = DeepSeekClient(api_key=api_key)
             st.success("API Key 已設定")
         except Exception as exc:
+            st.session_state.deepseek_client = None
             st.error(f"初始化失敗：{exc}")
+    else:
+        st.session_state.deepseek_client = None
 
     st.divider()
     st.header("🗄️ 資料庫來源")
