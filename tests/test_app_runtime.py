@@ -31,6 +31,11 @@ class AppRuntimeTests(unittest.TestCase):
                 "total_pages": "5",
                 "teaching_content": "Saved lesson",
                 "user_answer": "Saved answer",
+                "page_chat": [
+                    {"role": "user", "content": "Explain it again"},
+                    {"role": "system", "content": "Invalid role"},
+                    "invalid message",
+                ],
             },
         }
 
@@ -44,6 +49,10 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(state.tutor["phase"], "checking")
         self.assertEqual(state.tutor["teaching_content"], "Saved lesson")
         self.assertEqual(state.tutor["user_answer"], "Saved answer")
+        self.assertEqual(
+            state.tutor["page_chat"],
+            [{"role": "user", "content": "Explain it again"}],
+        )
 
     def test_browser_snapshot_excludes_api_key_and_pdf_chunks(self):
         state = SessionState(
@@ -52,7 +61,11 @@ class AppRuntimeTests(unittest.TestCase):
             deepseek_api_key="do-not-save",
             chunks=["pdf text"],
             knowledge_map="Saved map",
-            tutor={"active": True, "teaching_content": "Saved lesson"},
+            tutor={
+                "active": True,
+                "teaching_content": "Saved lesson",
+                "page_chat": [{"role": "user", "content": "Follow-up"}],
+            },
         )
 
         with patch.object(st, "session_state", state):
@@ -61,6 +74,10 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["auth_token"], "signed-token")
         self.assertEqual(snapshot["home"]["knowledge_map"], "Saved map")
         self.assertEqual(snapshot["tutor"]["teaching_content"], "Saved lesson")
+        self.assertEqual(
+            snapshot["tutor"]["page_chat"],
+            [{"role": "user", "content": "Follow-up"}],
+        )
         self.assertNotIn("deepseek_api_key", str(snapshot))
         self.assertNotIn("pdf text", str(snapshot))
 

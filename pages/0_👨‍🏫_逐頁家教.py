@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 import streamlit as st
-from typing import List
+from typing import Any, List
 
 from src.pdf_parser import load_and_chunk_pdf_bytes, PDFChunk, merge_chunks_for_llm
 from src.deepseek_client import DeepSeekClient
@@ -25,6 +25,7 @@ from src.prompts import (
     PAGE_TEACH_PROMPT,
     ANSWER_CHECK_PROMPT,
     CHAPTER_REVIEW_PROMPT,
+    PAGE_FOLLOWUP_PROMPT,
 )
 from src.app_runtime import (
     initialize_page,
@@ -38,6 +39,99 @@ def render_tutor_markdown(content: str) -> None:
     """Render model output without collapsing single line breaks."""
     normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
     st.markdown(normalized.replace("\n", "  \n"))
+
+
+def render_page_followup(
+    tutor_state: dict[str, Any],
+    db: Any,
+    chunks: List[PDFChunk],
+    page_idx: int,
+    page_number: int,
+) -> None:
+    st.subheader("💬 想再深入一點？")
+    if tutor_state.get("followup_error"):
+        st.warning(tutor_state["followup_error"])
+    messages = tutor_state["page_chat"]
+    for message in messages:
+        with st.chat_message(message["role"]):
+            render_tutor_markdown(message["content"])
+
+    client = tutor_state.get("deepseek_client")
+    if client is None:
+        st.info("請在側邊欄輸入自己的 DeepSeek API Key，便可繼續追問。")
+        return
+
+    user_message = st.chat_input(
+        "可以叫家教換個例子、講簡單一點，或解釋相關概念",
+        key=f"tutor_followup_{tutor_state.get('pdf_record_id')}_{page_number}",
+    )
+    if not user_message or not user_message.strip():
+        return
+
+    tutor_state["followup_error"] = ""
+    messages.append({"role": "user", "content": user_message.strip()})
+    with st.chat_message("user"):
+        render_tutor_markdown(user_message.strip())
+
+    page_text = (
+        chunks[page_idx].text
+        if 0 <= page_idx < len(chunks)
+        else ""
+    )
+    conversation = "\n".join(
+        f"{'Student' if message['role'] == 'user' else 'Tutor'}: {message['content']}"
+        for message in messages[:-1][-20:]
+    )
+    prompt = PAGE_FOLLOWUP_PROMPT.format(
+        lecture_num=tutor_state["lecture_num"],
+        current_page=page_number,
+        page_text=page_text or "(Page source text is currently unavailable.)",
+        teaching_content=tutor_state["teaching_content"],
+        feedback=tutor_state["feedback"],
+        user_answer=tutor_state["user_answer"],
+        conversation=conversation or "(No previous follow-up messages.)",
+        latest_message=user_message.strip(),
+    )
+
+    try:
+        with st.spinner("家教正在回應你的追問..."):
+            response = client.chat(
+                system_prompt=SYSTEM_ROLE_TUTOR,
+                user_prompt=prompt,
+                temperature=0.3,
+                max_tokens=1500,
+            )
+    except Exception as exc:
+        tutor_state["followup_error"] = (
+            f"暫時無法取得家教回覆；你的問題已保留，可以稍後再試。"
+            f"（{type(exc).__name__}: {exc}）"
+        )
+        st.error(tutor_state["followup_error"])
+        return
+
+    messages.append({"role": "assistant", "content": response})
+    tutor_state["followup_error"] = ""
+    session_id = tutor_state.get("chat_session_id")
+    if session_id:
+        for role, content in (
+            ("user", user_message.strip()),
+            ("assistant", response),
+        ):
+            try:
+                db.save_chat_message(
+                    session_id=session_id,
+                    role=role,
+                    content=content,
+                )
+            except Exception as exc:
+                tutor_state["followup_error"] = (
+                    "對話已保留在本機，但未能同步至資料庫聊天紀錄："
+                    f"{type(exc).__name__}: {exc}"
+                )
+                st.warning(tutor_state["followup_error"])
+                break
+
+    save_and_rerun("tutor")
 
 
 st.set_page_config(page_title="逐頁家教", page_icon="👨‍🏫", layout="wide")
@@ -229,6 +323,8 @@ with st.sidebar:
                 feedback="",
                 chapter_review="",
                 chat_session_id=chat_session_id,
+                page_chat=[],
+                followup_error="",
             )
             save_and_rerun("tutor")
 
@@ -317,6 +413,7 @@ if T["phase"] == "teaching":
     page_title = T.get("pdf_filename") or f"Lecture {lecture_num}"
     st.markdown(f"### 📄 {page_title}, Page {current_page_number} / {total_pages or '—'}")
     render_tutor_markdown(T["teaching_content"])
+    render_page_followup(T, db, chunks, current_idx, current_page_number)
     st.divider()
 
     st.subheader("✍️ 你的答案")
@@ -354,6 +451,8 @@ if T["phase"] == "teaching":
             T["teaching_content"] = ""
             T["user_answer"] = ""
             T["feedback"] = ""
+            T["page_chat"] = []
+            T["followup_error"] = ""
             save_and_rerun("tutor")
 
 elif T["phase"] == "checking":
@@ -368,7 +467,10 @@ elif T["phase"] == "checking":
             check_prompt = ANSWER_CHECK_PROMPT.format(
                 question=T["teaching_content"],
                 user_answer=T["user_answer"],
-                correct_answer="請根據本頁內容判斷並給出正確參考答案",
+                correct_answer=(
+                    "請根據本頁教過的核心概念判斷；接受有效推理與不同措辭，"
+                    "需要時參考講義內容及已標明的補充背景。"
+                ),
             )
             feedback = T["deepseek_client"].chat(
                 system_prompt=SYSTEM_ROLE_TUTOR,
@@ -399,6 +501,7 @@ elif T["phase"] == "checking":
     st.markdown(f"### 📄 {page_title}, Page {current_page_number} / {total_pages or '—'}")
     st.markdown("#### 🔍 批改結果")
     render_tutor_markdown(T["feedback"])
+    render_page_followup(T, db, chunks, current_idx, current_page_number)
     st.divider()
 
     col1, col2 = st.columns([1, 1])
@@ -421,6 +524,8 @@ elif T["phase"] == "checking":
             T["teaching_content"] = ""
             T["user_answer"] = ""
             T["feedback"] = ""
+            T["page_chat"] = []
+            T["followup_error"] = ""
             T["phase"] = "teaching"
             save_and_rerun("tutor")
     with col2:
@@ -494,6 +599,8 @@ elif T["phase"] == "completed":
             current_page_idx=0,
             teaching_content="",
             chapter_review="",
+            page_chat=[],
+            followup_error="",
         )
         save_and_rerun("tutor")
 

@@ -48,6 +48,8 @@ _TUTOR_FIELDS = (
     "feedback",
     "chapter_review",
     "chat_session_id",
+    "page_chat",
+    "followup_error",
 )
 
 _TUTOR_DEFAULTS = {
@@ -65,6 +67,8 @@ _TUTOR_DEFAULTS = {
     "feedback": "",
     "chapter_review": "",
     "chat_session_id": None,
+    "page_chat": [],
+    "followup_error": "",
     "deepseek_client": None,
 }
 
@@ -156,9 +160,26 @@ def _restore_snapshot(snapshot: Dict[str, Any]) -> None:
         tutor["pdf_filename"] = ""
     if not isinstance(tutor.get("active"), bool):
         tutor["active"] = False
-    for field in ("teaching_content", "user_answer", "feedback", "chapter_review"):
+    for field in (
+        "teaching_content",
+        "user_answer",
+        "feedback",
+        "chapter_review",
+        "followup_error",
+    ):
         if not isinstance(tutor.get(field), str):
             tutor[field] = ""
+    page_chat = tutor.get("page_chat")
+    if isinstance(page_chat, list):
+        tutor["page_chat"] = [
+            {"role": message["role"], "content": message["content"]}
+            for message in page_chat
+            if isinstance(message, dict)
+            and message.get("role") in ("user", "assistant")
+            and isinstance(message.get("content"), str)
+        ]
+    else:
+        tutor["page_chat"] = []
     if tutor.get("phase") not in ("selecting", "teaching", "checking", "review", "completed"):
         tutor["phase"] = "selecting"
     if tutor["pdf_record_id"] is not None and tutor["pdf_record_id"] < 1:
