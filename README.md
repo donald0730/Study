@@ -29,6 +29,10 @@ streamlit run app.py
 
 每位使用者在 App 側邊欄自行輸入自己的 DeepSeek API Key。金鑰只保留在該使用者目前的 Streamlit session，不要放入 `.env`、Streamlit Secrets 或 GitHub。
 
+### 本機畫面與登入還原
+
+App 會在目前瀏覽器的 `localStorage` 保存最近使用的頁面、部分學習畫面內容和 30 日登入憑證，方便手機切換 App 或重新載入後接續使用。保存內容只留在該瀏覽器，不會跨裝置同步，也不會保存登入密碼或 DeepSeek API Key；本機資料未加密，請勿在共用或他人可解鎖的裝置使用。清除瀏覽器中此網站的資料會移除保存的畫面與登入憑證，之後需重新登入。網路中斷時，已保存的畫面仍可查看，但需要雲端的功能須待連線恢復後才能繼續。
+
 ## Supabase 逐頁進度欄位
 
 若 Supabase 已經建立 `pdf_records`，請在 Supabase SQL Editor 執行一次以下 SQL，新增逐頁學習進度欄位並刷新 API schema cache：

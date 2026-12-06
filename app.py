@@ -6,13 +6,11 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime
-from typing import List
 from uuid import uuid4
 
 import streamlit as st
-from dotenv import load_dotenv
 
-from src.pdf_parser import load_and_chunk_pdf_bytes, merge_chunks_for_llm, PDFChunk
+from src.pdf_parser import load_and_chunk_pdf_bytes, merge_chunks_for_llm
 from src.deepseek_client import DeepSeekClient
 from src.prompts import (
     SYSTEM_ROLE,
@@ -22,6 +20,12 @@ from src.prompts import (
 )
 from src.database import StudyDB
 from src.supabase_db import SupabaseDB
+from src.app_runtime import (
+    initialize_page,
+    save_and_rerun,
+    save_browser_snapshot,
+    show_connection_warning,
+)
 from src.quiz import format_quiz_questions_for_history, parse_quiz_response
 
 # ---------------------------------------------------------------------------
@@ -33,80 +37,21 @@ st.set_page_config(
     layout="wide",
 )
 
-load_dotenv()
-
-# ---------------------------------------------------------------------------
-# Session State 初始化
-# ---------------------------------------------------------------------------
+initialize_page("home")
 supabase_url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL", ""))
 supabase_key = st.secrets.get("SUPABASE_ANON_KEY", os.getenv("SUPABASE_ANON_KEY", ""))
 supabase_storage_key = st.secrets.get(
     "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 )
 
-if "deepseek_api_key" not in st.session_state:
-    st.session_state.deepseek_api_key = ""
-if "db_source" not in st.session_state:
-    st.session_state.db_source = (
-        "Supabase" if supabase_url and supabase_key else "SQLite"
-    )
-if "chunks" not in st.session_state:
-    st.session_state.chunks: List[PDFChunk] = []
-if "knowledge_map" not in st.session_state:
-    st.session_state.knowledge_map: str = ""
-if "pdf_name" not in st.session_state:
-    st.session_state.pdf_name: str = ""
-if "deepseek_client" not in st.session_state:
-    st.session_state.deepseek_client = None
-if not st.session_state.get("_deepseek_key_is_user_provided", False):
-    st.session_state.deepseek_api_key = ""
-    st.session_state.deepseek_client = None
-    st.session_state._deepseek_key_is_user_provided = True
-if "db" not in st.session_state:
-    if st.session_state.db_source == "Supabase":
-        try:
-            st.session_state.db = SupabaseDB(
-                supabase_url, supabase_key, supabase_storage_key
-            )
-        except Exception as exc:
-            st.session_state.db = StudyDB()
-            st.session_state.db_source = "SQLite"
-            st.session_state.supabase_init_error = str(exc)
-    else:
-        st.session_state.db = StudyDB()
-if "current_pdf_record_id" not in st.session_state:
-    st.session_state.current_pdf_record_id = None
-if "target_pdf_id" not in st.session_state:
-    st.session_state.target_pdf_id = None
-
-# ---------------------------------------------------------------------------
-# 密碼保護（僅允許設定密碼者存取）
-# ---------------------------------------------------------------------------
-APP_PASSWORD = st.secrets.get("APP_PASSWORD", os.getenv("APP_PASSWORD", ""))
-
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-
-if not st.session_state.authenticated:
-    st.title("🔒 登入")
-    st.write("請輸入存取密碼以進入 App")
-    password_input = st.text_input("密碼", type="password", key="login_password")
-    if st.button("登入", type="primary"):
-        if APP_PASSWORD and password_input == APP_PASSWORD:
-            st.session_state.authenticated = True
-            st.rerun()
-        else:
-            st.error("密碼錯誤，請再試一次")
-    st.stop()
-
 # ---------------------------------------------------------------------------
 # 自動載入從進度儀表板選中的 PDF
 # ---------------------------------------------------------------------------
 if st.session_state.target_pdf_id is not None:
     target_id = st.session_state.target_pdf_id
-    rec = st.session_state.db.get_pdf_record(target_id)
-    if rec:
-        try:
+    try:
+        rec = st.session_state.db.get_pdf_record(target_id)
+        if rec:
             chunks = load_and_chunk_pdf_bytes(
                 st.session_state.db.load_pdf_file(rec["file_path"]),
                 source_name=rec["filename"],
@@ -128,12 +73,16 @@ if st.session_state.target_pdf_id is not None:
                 st.warning(
                     f"✅ 已載入：{rec['filename']}（共 {len(chunks)} 個頁面切塊，但尚未產生知識圖譜，請點擊「開始解構課件」生成）"
                 )
-        except Exception as exc:
-            st.error(f"載入失敗：{exc}")
+        else:
+            st.error("找不到該課件記錄")
             st.session_state.target_pdf_id = None
-    else:
-        st.error("找不到該課件記錄")
-        st.session_state.target_pdf_id = None
+    except Exception as exc:
+        show_connection_warning(
+            "home",
+            "載入所選課件",
+            exc,
+            key="retry_home_target_pdf",
+        )
 
 # ---------------------------------------------------------------------------
 # 側邊欄：設定與上傳
@@ -188,11 +137,22 @@ with st.sidebar:
         st.error(f"Supabase 連線失敗（已退回本機 SQLite）：{st.session_state.supabase_init_error}")
         del st.session_state["supabase_init_error"]
     if st.session_state.db_source == "Supabase":
-        st.success("✅ 已連線 Supabase 雲端資料庫")
+        st.info("已選擇 Supabase 雲端資料庫；讀寫仍需要網絡連線。")
 
     # 目前載入的檔案顯示與切換
     if st.session_state.current_pdf_record_id:
-        rec = st.session_state.db.get_pdf_record(st.session_state.current_pdf_record_id)
+        try:
+            rec = st.session_state.db.get_pdf_record(
+                st.session_state.current_pdf_record_id
+            )
+        except Exception as exc:
+            rec = None
+            show_connection_warning(
+                "home",
+                "載入目前課件資料",
+                exc,
+                key="retry_home_current_pdf",
+            )
         if rec:
             st.info(f"📄 目前操作：{rec['filename']}")
             if st.button("🔄 切換其他檔案", key="switch_file", use_container_width=True):
@@ -200,7 +160,8 @@ with st.sidebar:
                 st.session_state.pdf_name = ""
                 st.session_state.current_pdf_record_id = None
                 st.session_state.knowledge_map = ""
-                st.rerun()
+                st.session_state.target_pdf_id = None
+                save_and_rerun("home")
 
     st.divider()
     st.header("📄 上傳課件 PDF")
@@ -320,13 +281,26 @@ with st.sidebar:
 st.title("📚 AI 自學與 PDF 課件解構 App")
 st.caption("Phase 1 MVP：厚重 PDF 深度解析 + 結構化知識圖譜 + 蘇格拉底深度展開")
 
-if not st.session_state.chunks:
+has_saved_content = any(
+    (
+        st.session_state.knowledge_map,
+        st.session_state.get("quiz_questions"),
+        st.session_state.get("deep_dive_answer"),
+    )
+)
+if not st.session_state.chunks and not has_saved_content:
     st.info("👈 請從左側上傳 PDF 檔案並點擊「開始解構課件」。")
 else:
-    st.success(f"目前課件：{st.session_state.pdf_name}")
+    if st.session_state.chunks:
+        st.success(f"目前課件：{st.session_state.pdf_name}")
+    else:
+        st.warning("已還原這部裝置保存的內容；連線恢復後即可繼續載入課件。")
 
-    tab1, tab2, tab3 = st.tabs(
-        ["🗺️ 知識圖譜（深度拆解）", "🔍 深度展開（家教問答）", "📝 考前自測（Quiz）"]
+    selected_home_tab = st.segmented_control(
+        "選擇功能",
+        options=["🗺️ 知識圖譜", "🔍 深度展開", "📝 考前自測"],
+        key="home_active_tab",
+        label_visibility="collapsed",
     )
 
     # --- Tab 1: 知識圖譜 ---
@@ -347,10 +321,10 @@ else:
                     st.markdown("")  # 公式後加空行
             else:
                 # 行內公式 $...$ 交給 Streamlit Markdown 引擎自動渲染
-                st.markdown(part, unsafe_allow_html=True)
+                st.markdown(part)
                 st.markdown("")  # 段落後加空行，避免擠在一起
 
-    with tab1:
+    if selected_home_tab == "🗺️ 知識圖譜":
         st.subheader("🗺️ 全景知識圖譜")
         if st.session_state.knowledge_map:
             render_knowledge_map(st.session_state.knowledge_map)
@@ -358,18 +332,25 @@ else:
             st.warning("尚未產生知識圖譜，請重新處理 PDF。")
 
     # --- Tab 2: 深度展開 ---
-    with tab2:
+    elif selected_home_tab == "🔍 深度展開":
         st.subheader("🔍 深度展開（蘇格拉底教學法）")
         st.write("選擇您想深入了解的知識點，AI 會用大白話解釋，並在最後問您一個問題。")
 
         deep_dive_topic = st.text_input(
             "請輸入知識點名稱（例如：傅立葉變換、邊際效用遞減）",
             placeholder="例如：什麼是邊際效用遞減？",
+            key="deep_dive_topic",
         )
         if st.button("開始深度展開", use_container_width=True):
             if not deep_dive_topic.strip():
                 st.warning("請輸入知識點名稱。")
+            elif not st.session_state.chunks:
+                st.warning("目前課件未能載入；重新連線後才可生成新的解釋。")
+            elif st.session_state.deepseek_client is None:
+                st.error("請先在側邊欄輸入 DeepSeek API Key。")
             else:
+                st.session_state.deep_dive_topic = deep_dive_topic
+                st.session_state.deep_dive_answer = ""
                 # 簡單關鍵字比對，找出相關頁內容
                 related = []
                 for c in st.session_state.chunks:
@@ -394,8 +375,7 @@ else:
                         temperature=0.5,
                         max_tokens=2500,
                     )
-                st.markdown("---")
-                st.markdown(answer)
+                    st.session_state.deep_dive_answer = answer
 
                 # 儲存為 Chat History（深度展開）
                 if st.session_state.current_pdf_record_id:
@@ -416,12 +396,28 @@ else:
                     )
                     st.session_state["current_chat_session_id"] = chat_session_id
 
+        if st.session_state.get("deep_dive_answer"):
+            st.markdown("---")
+            st.markdown(st.session_state.deep_dive_answer)
+
     # --- Tab 3: 考前自測 ---
-    with tab3:
+    elif selected_home_tab == "📝 考前自測":
         st.subheader("📝 考前自測卷")
         st.write("題目與選項全英文。按 A/B/C/D 作答後，才會顯示答案及中英解析。")
+        if not st.session_state.chunks:
+            st.info("重新連線並載入課件後，才可生成新的自測題目。")
+        elif st.session_state.deepseek_client is None:
+            st.info("請先在側邊欄輸入自己的 DeepSeek API Key。")
 
-        if st.button("生成自測題目", type="primary", use_container_width=True):
+        if st.button(
+            "生成自測題目",
+            type="primary",
+            use_container_width=True,
+            disabled=(
+                not st.session_state.chunks
+                or st.session_state.deepseek_client is None
+            ),
+        ):
             st.session_state.pop("quiz_questions", None)
             st.session_state.pop("quiz_answers", None)
             with st.spinner("AI 正在出題中..."):
@@ -487,7 +483,7 @@ else:
                         updated_answers = dict(answers)
                         updated_answers[index] = label
                         st.session_state["quiz_answers"] = updated_answers
-                        st.rerun()
+                        save_and_rerun("home")
 
                 if selected_option is not None:
                     correct_option = question["correct_option"]
@@ -555,3 +551,4 @@ st.divider()
 st.caption(
     "🔒 您的 PDF 與 API Key 僅在本工作階段使用，不會被上傳到除 DeepSeek 以外的第三方伺服器。"
 )
+save_browser_snapshot("home")

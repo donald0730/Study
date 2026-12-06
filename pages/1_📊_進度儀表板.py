@@ -3,22 +3,29 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import html
 
 import streamlit as st
 import streamlit.components.v1 as components
 
-from src.database import StudyDB
+from src.app_runtime import (
+    initialize_page,
+    save_and_rerun,
+    save_browser_snapshot,
+    stop_for_connection_error,
+)
 
 st.set_page_config(page_title="進度儀表板", page_icon="📊", layout="wide")
+initialize_page("dashboard")
 
 st.title("📊 學習進度儀表板")
 st.caption("查看所有已上傳課件的複習狀態與 Quiz 分數")
 
 db = st.session_state.db
-
-# 載入所有課件紀錄（按科目分組）
-grouped_records = db.get_all_pdf_records_grouped_by_subject()
+try:
+    grouped_records = db.get_all_pdf_records_grouped_by_subject()
+except Exception as exc:
+    stop_for_connection_error("dashboard", "載入進度儀表板", exc)
 
 if not grouped_records:
     st.info("📭 尚無上傳課件紀錄。請前往主頁面上傳 PDF 課件。")
@@ -42,7 +49,7 @@ else:
                 )
                 if new_subject != current_subject:
                     db.update_subject(rec_id, new_subject)
-                    st.rerun()
+                    save_and_rerun("dashboard")
 
                 col1, col2, col3, col4, col5 = st.columns([2, 2, 2, 1, 1])
                 with col1:
@@ -55,10 +62,11 @@ else:
                     if st.button("🗑️ 刪除", key=f"delete_{rec_id}", type="secondary"):
                         db.delete_pdf_record(rec_id)
                         st.success(f"已刪除 {filename}")
-                        st.rerun()
+                        save_and_rerun("dashboard")
                 with col5:
                     if st.button("📖 用此檔案回到主頁", key=f"goto_{rec_id}", type="primary"):
                         st.session_state["target_pdf_id"] = rec_id
+                        save_browser_snapshot("dashboard")
                         st.switch_page("app.py")
 
                 # 知識圖譜狀態
@@ -74,7 +82,7 @@ else:
                         padding: 12px; border-radius: 6px; background-color: #fafafa;
                         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
                         line-height: 1.6; color: #333;">
-                        {km[:2000]}{'...' if len(km) > 2000 else ''}
+                        {html.escape(km[:2000])}{'...' if len(km) > 2000 else ''}
                     </div>
                     """
                     components.html(preview_html, height=380)
@@ -117,3 +125,5 @@ else:
                         st.write(f"• {r['chapter_name']}（預定複習日期：{r['next_review_date']}）")
 
                 st.divider()
+
+save_browser_snapshot("dashboard")

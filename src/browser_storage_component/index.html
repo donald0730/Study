@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+  <body>
+    <script>
+      function postMessageToStreamlit(type, data) {
+        window.parent.postMessage(
+          { isStreamlitMessage: true, type, ...data },
+          "*"
+        );
+      }
+
+      function setFrameHeight(height) {
+        postMessageToStreamlit("streamlit:setFrameHeight", { height });
+      }
+
+      function sendValue(value) {
+        postMessageToStreamlit("streamlit:setComponentValue", {
+          value,
+          dataType: "json",
+        });
+      }
+
+      let lastRevision = null;
+
+      function handleRender(event) {
+        if (
+          event.source !== window.parent ||
+          !event.data ||
+          event.data.type !== "streamlit:render"
+        ) {
+          return;
+        }
+
+        const { action, storage_key: storageKey, payload, revision } =
+          event.data.args;
+        if (revision === lastRevision) {
+          return;
+        }
+        lastRevision = revision;
+
+        try {
+          if (action === "read") {
+            const serialized = window.localStorage.getItem(storageKey);
+            sendValue({
+              ready: true,
+              state: serialized ? JSON.parse(serialized) : null,
+              revision,
+            });
+          } else if (action === "write") {
+            window.localStorage.setItem(storageKey, JSON.stringify(payload));
+            sendValue({ ready: true, ok: true, revision });
+          }
+        } catch (error) {
+          sendValue({
+            ready: true,
+            ok: false,
+            error: String(error),
+            revision,
+          });
+        }
+      }
+
+      window.addEventListener("message", handleRender);
+      window.addEventListener("load", () => {
+        postMessageToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+        setFrameHeight(0);
+      });
+    </script>
+  </body>
+</html>

@@ -5,16 +5,25 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.database import StudyDB
+from src.app_runtime import (
+    initialize_page,
+    save_and_rerun,
+    save_browser_snapshot,
+    stop_for_connection_error,
+)
 
 st.set_page_config(page_title="錯題本", page_icon="📝", layout="wide")
+initialize_page("wrong_questions")
 
 st.title("📝 錯題本")
 st.caption("自動記錄答錯的題目，幫你集中攻克薄弱環節")
 
 db = st.session_state.db
 
-wrong_questions = db.get_wrong_questions(limit=100)
+try:
+    wrong_questions = db.get_wrong_questions(limit=100)
+except Exception as exc:
+    stop_for_connection_error("wrong_questions", "載入錯題本", exc)
 
 if not wrong_questions:
     st.info("🎉 暫無錯題紀錄，繼續努力！")
@@ -47,4 +56,6 @@ else:
             if not is_mastered:
                 if st.button(f"標記為已掌握 #{wq['id']}", key=f"master_{wq['id']}"):
                     db.mark_wrong_question_mastered(wq["id"])
-                    st.rerun()
+                    save_and_rerun("wrong_questions")
+
+save_browser_snapshot("wrong_questions")

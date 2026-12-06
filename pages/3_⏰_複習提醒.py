@@ -5,17 +5,26 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.database import StudyDB
 from src.scheduler import next_review_date, update_interval, get_interval_description
+from src.app_runtime import (
+    initialize_page,
+    save_and_rerun,
+    save_browser_snapshot,
+    stop_for_connection_error,
+)
 
 st.set_page_config(page_title="複習提醒", page_icon="⏰", layout="wide")
+initialize_page("review")
 
 st.title("⏰ 複習提醒（間隔複習）")
 st.caption("根據艾賴忘記曲線，自動提醒你什麼時候該複習哪些章節")
 
 db = st.session_state.db
 
-due_reviews = db.get_due_reviews()
+try:
+    due_reviews = db.get_due_reviews()
+except Exception as exc:
+    stop_for_connection_error("review", "載入複習提醒", exc)
 
 if not due_reviews:
     st.info("🎉 今天沒有需要複習的章節，好好休息吧！")
@@ -44,7 +53,7 @@ else:
                     next_date = next_review_date(new_level)
                     db.update_review_level(review["id"], new_level, next_date)
                     st.success(f"✅ 已更新！下一次複習日期：{next_date}（第 {new_level} 級）")
-                    st.rerun()
+                    save_and_rerun("review")
 
 st.divider()
 st.markdown("""
@@ -60,3 +69,5 @@ st.markdown("""
 
 **忘記了怎麼辦？** 如果某次複習沒記住，等級會歸回 0，重新從第一天開始複習。
 """)
+
+save_browser_snapshot("review")

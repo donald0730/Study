@@ -26,6 +26,12 @@ from src.prompts import (
     ANSWER_CHECK_PROMPT,
     CHAPTER_REVIEW_PROMPT,
 )
+from src.app_runtime import (
+    initialize_page,
+    save_and_rerun,
+    save_browser_snapshot,
+    show_connection_warning,
+)
 
 
 def render_tutor_markdown(content: str) -> None:
@@ -35,38 +41,32 @@ def render_tutor_markdown(content: str) -> None:
 
 
 st.set_page_config(page_title="逐頁家教", page_icon="👨‍🏫", layout="wide")
-
-if "tutor" not in st.session_state:
-    st.session_state.tutor = {
-        "active": False,
-        "phase": "selecting",
-        "pdf_record_id": None,
-        "lecture_num": 1,
-        "chunks": [],
-        "current_page_idx": 0,
-        "teaching_content": "",
-        "user_answer": "",
-        "feedback": "",
-        "chapter_review": "",
-        "chat_session_id": None,
-    }
-
+initialize_page("tutor")
 T = st.session_state.tutor
-if not st.session_state.get("_deepseek_key_is_user_provided", False):
-    st.session_state.deepseek_api_key = ""
-    T["deepseek_client"] = None
-    st.session_state._deepseek_key_is_user_provided = True
 
 with st.sidebar:
     st.header("📚 選擇講義")
     db = st.session_state.db
 
-    records = db.get_all_pdf_records()
+    records_load_error = None
+    try:
+        records = db.get_all_pdf_records()
+    except Exception as exc:
+        records = []
+        records_load_error = exc
+        show_connection_warning(
+            "tutor",
+            "載入課件清單",
+            exc,
+            key="retry_tutor_records",
+        )
     selected_id = None
     if records:
         options = {f"{r['filename']} (ID {r['id']})": r["id"] for r in records}
         selected_label = st.selectbox("已上傳的課件", list(options.keys()))
         selected_id = options[selected_label]
+    elif records_load_error is not None:
+        st.info("目前無法載入課件清單；已還原的教學內容仍可查看。")
     else:
         st.info("尚無上傳課件，請先到主頁上傳 PDF。")
 
@@ -109,7 +109,16 @@ with st.sidebar:
 
     resume_clicked = False
     if selected_id is not None:
-        selected_record = db.get_pdf_record(selected_id)
+        try:
+            selected_record = db.get_pdf_record(selected_id)
+        except Exception as exc:
+            selected_record = None
+            show_connection_warning(
+                "tutor",
+                "讀取課件進度",
+                exc,
+                key="retry_tutor_progress",
+            )
         if selected_record:
             last_page = max(1, int(selected_record.get("last_page") or 1))
             resume_clicked = st.button(
@@ -161,6 +170,7 @@ with st.sidebar:
                     )
                 except Exception as exc:
                     st.error(f"無法載入課件 PDF：{exc}")
+                    save_browser_snapshot("tutor")
                     st.stop()
                 context = merge_chunks_for_llm(chunks_loaded)
                 with st.spinner("AI 正在生成知識圖譜，請稍候..."):
@@ -192,6 +202,7 @@ with st.sidebar:
                 )
             except Exception as exc:
                 st.error(f"無法載入課件 PDF：{exc}")
+                save_browser_snapshot("tutor")
                 st.stop()
             start_page = min(max(1, int(rec.get("last_page") or 1)), len(chunks_loaded))
             m = re.search(r"Lecture\s*[-_]?\s*(\d+)", rec["filename"], re.IGNORECASE)
@@ -210,33 +221,70 @@ with st.sidebar:
                 lecture_num=lecture_num,
                 chunks=chunks_loaded,
                 current_page_idx=start_page - 1,
+                current_page_number=chunks_loaded[start_page - 1].page,
+                total_pages=len(chunks_loaded),
+                pdf_filename=rec["filename"],
                 teaching_content="",
                 user_answer="",
                 feedback="",
                 chapter_review="",
                 chat_session_id=chat_session_id,
             )
-            st.rerun()
+            save_and_rerun("tutor")
 
 st.title("👨‍🏫 逐頁家教")
 
 if not T["active"]:
     st.info("👈 請從左側選擇講義，設定 API Key 後點擊「開始逐頁學習」。")
+    save_browser_snapshot("tutor")
     st.stop()
 
-chunks: List[PDFChunk] = T["chunks"]
-total_pages = len(chunks)
-current_idx = T["current_page_idx"]
+if not T["chunks"] and T.get("pdf_record_id"):
+    try:
+        record = db.get_pdf_record(T["pdf_record_id"])
+        if record is None:
+            raise ValueError(f"找不到課件記錄：{T['pdf_record_id']}")
+        T["chunks"] = load_and_chunk_pdf_bytes(
+            db.load_pdf_file(record["file_path"]),
+            source_name=record["filename"],
+        )
+        T["pdf_filename"] = record["filename"]
+        T["total_pages"] = len(T["chunks"])
+    except Exception as exc:
+        T["restore_error"] = str(exc)
 
-if current_idx >= total_pages:
+chunks: List[PDFChunk] = T["chunks"]
+total_pages = len(chunks) or T.get("total_pages", 0)
+current_idx = T["current_page_idx"]
+current_page_number = (
+    chunks[current_idx].page
+    if current_idx < len(chunks)
+    else T.get("current_page_number", current_idx + 1)
+)
+
+if total_pages and current_idx >= total_pages:
     T["phase"] = "review"
 
 if T["phase"] == "teaching":
-    page = chunks[current_idx]
     lecture_num = T["lecture_num"]
 
     if not T["teaching_content"]:
+        if not chunks:
+            st.error(
+                "目前已還原本機保存的畫面，但載入下一頁需要網絡連線。"
+                f"（{T.get('restore_error', '課件暫時無法載入')}）"
+            )
+            if st.button("🔄 重試載入課件", key="tutor_retry_pdf"):
+                save_and_rerun("tutor")
+            save_browser_snapshot("tutor")
+            st.stop()
+        if T.get("deepseek_client") is None:
+            st.info("請在側邊欄輸入自己的 DeepSeek API Key，然後即可繼續。")
+            save_browser_snapshot("tutor")
+            st.stop()
         with st.spinner(f"家教正在準備第 {current_idx + 1} 頁..."):
+            page = chunks[current_idx]
+            current_page_number = page.page
             context = f"[第 {page.page} 頁]\n{page.text}\n"
             user_prompt = PAGE_TEACH_PROMPT.format(
                 current_page=page.page,
@@ -251,13 +299,14 @@ if T["phase"] == "teaching":
                 max_tokens=2500,
             )
             T["teaching_content"] = teaching
+            T["current_page_number"] = page.page
 
             # 儲存為 Chat History（逐頁教學）
             if T.get("chat_session_id"):
                 db.save_chat_message(
                     session_id=T["chat_session_id"],
                     role="user",
-                    content=f"請講解第 {page.page} 頁內容",
+                    content=f"請講解第 {current_page_number} 頁內容",
                 )
                 db.save_chat_message(
                     session_id=T["chat_session_id"],
@@ -265,7 +314,8 @@ if T["phase"] == "teaching":
                     content=teaching,
                 )
 
-    st.markdown(f"### 📄 Lecture {lecture_num}, Page {page.page} / {total_pages}")
+    page_title = T.get("pdf_filename") or f"Lecture {lecture_num}"
+    st.markdown(f"### 📄 {page_title}, Page {current_page_number} / {total_pages or '—'}")
     render_tutor_markdown(T["teaching_content"])
     st.divider()
 
@@ -285,23 +335,35 @@ if T["phase"] == "teaching":
                 st.warning("請先輸入答案")
             else:
                 T["phase"] = "checking"
-                st.rerun()
+                save_and_rerun("tutor")
     with col2:
-        if st.button("⏭️ 跳過此頁（不推薦）", use_container_width=True):
+        if st.button(
+            "⏭️ 跳過此頁（不推薦）",
+            use_container_width=True,
+            disabled=not chunks,
+        ):
             next_idx = T["current_page_idx"] + 1
             if next_idx < total_pages:
-                db.update_last_page(T["pdf_record_id"], chunks[next_idx].page)
+                next_page = chunks[next_idx].page if chunks else next_idx + 1
+                try:
+                    db.update_last_page(T["pdf_record_id"], next_page)
+                except Exception as exc:
+                    st.warning(f"無法同步頁碼至資料庫，本機進度仍會保存：{exc}")
             T["current_page_idx"] = next_idx
+            T["current_page_number"] = next_idx + 1
             T["teaching_content"] = ""
             T["user_answer"] = ""
             T["feedback"] = ""
-            st.rerun()
+            save_and_rerun("tutor")
 
 elif T["phase"] == "checking":
-    page = chunks[current_idx]
     lecture_num = T["lecture_num"]
 
     if not T["feedback"]:
+        if T.get("deepseek_client") is None:
+            st.info("請在側邊欄輸入自己的 DeepSeek API Key，然後即可繼續批改。")
+            save_browser_snapshot("tutor")
+            st.stop()
         with st.spinner("家教正在批改你的答案..."):
             check_prompt = ANSWER_CHECK_PROMPT.format(
                 question=T["teaching_content"],
@@ -315,7 +377,10 @@ elif T["phase"] == "checking":
                 max_tokens=1500,
             )
             T["feedback"] = feedback
-            db.update_last_page(T["pdf_record_id"], page.page)
+            try:
+                db.update_last_page(T["pdf_record_id"], current_page_number)
+            except Exception as exc:
+                st.warning(f"無法同步頁碼至資料庫，本機進度仍會保存：{exc}")
 
             # 儲存為 Chat History（批改答案）
             if T.get("chat_session_id"):
@@ -330,34 +395,58 @@ elif T["phase"] == "checking":
                     content=feedback,
                 )
 
-    st.markdown(f"### 📄 Lecture {lecture_num}, Page {page.page} / {total_pages}")
+    page_title = T.get("pdf_filename") or f"Lecture {lecture_num}"
+    st.markdown(f"### 📄 {page_title}, Page {current_page_number} / {total_pages or '—'}")
     st.markdown("#### 🔍 批改結果")
     render_tutor_markdown(T["feedback"])
     st.divider()
 
     col1, col2 = st.columns([1, 1])
     with col1:
-        if st.button("➡️ 下一頁", type="primary", use_container_width=True):
+        if st.button(
+            "➡️ 下一頁",
+            type="primary",
+            use_container_width=True,
+            disabled=not chunks,
+        ):
             next_idx = T["current_page_idx"] + 1
             if next_idx < total_pages:
-                db.update_last_page(T["pdf_record_id"], chunks[next_idx].page)
+                next_page = chunks[next_idx].page if chunks else next_idx + 1
+                try:
+                    db.update_last_page(T["pdf_record_id"], next_page)
+                except Exception as exc:
+                    st.warning(f"無法同步頁碼至資料庫，本機進度仍會保存：{exc}")
             T["current_page_idx"] = next_idx
+            T["current_page_number"] = next_idx + 1
             T["teaching_content"] = ""
             T["user_answer"] = ""
             T["feedback"] = ""
             T["phase"] = "teaching"
-            st.rerun()
+            save_and_rerun("tutor")
     with col2:
         if st.button("🔁 重答此題", use_container_width=True):
             T["phase"] = "teaching"
             T["user_answer"] = ""
             T["feedback"] = ""
-            st.rerun()
+            save_and_rerun("tutor")
 
 elif T["phase"] == "review":
     lecture_num = T["lecture_num"]
 
     if not T["chapter_review"]:
+        if not chunks:
+            st.error(
+                "目前已還原本機保存的畫面，但生成章節複習需要網絡連線。"
+                f"（{T.get('restore_error', '課件暫時無法載入')}）"
+            )
+            if st.button("🔄 重試載入課件", key="tutor_retry_review_pdf"):
+                save_and_rerun("tutor")
+            save_browser_snapshot("tutor")
+            st.stop()
+        if T.get("deepseek_client") is None:
+            st.info("請在側邊欄輸入自己的 DeepSeek API Key，然後即可繼續。")
+            save_browser_snapshot("tutor")
+            st.stop()
         with st.spinner("家教正在準備章節複習題..."):
             all_text = "\n".join(
                 f"[第 {c.page} 頁]\n{c.text}\n" for c in chunks
@@ -393,7 +482,7 @@ elif T["phase"] == "review":
 
     if st.button("✅ 完成本章學習", type="primary", use_container_width=True):
         T["phase"] = "completed"
-        st.rerun()
+        save_and_rerun("tutor")
 
 elif T["phase"] == "completed":
     st.success(f"🎉 Lecture {T['lecture_num']} 已全部學習完畢！")
@@ -406,4 +495,6 @@ elif T["phase"] == "completed":
             teaching_content="",
             chapter_review="",
         )
-        st.rerun()
+        save_and_rerun("tutor")
+
+save_browser_snapshot("tutor")
