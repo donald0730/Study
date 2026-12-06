@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 
 class StudyDB:
@@ -100,6 +101,41 @@ class StudyDB:
         self.conn.commit()
         return cur.lastrowid
 
+    def store_pdf_file(self, filename: str, content: bytes) -> str:
+        uploads_dir = Path("data/uploads")
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        path = uploads_dir / f"{uuid4().hex}_{Path(filename).name}"
+        path.write_bytes(content)
+        return str(path)
+
+    def load_pdf_file(self, file_path: str) -> bytes:
+        path = Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"找不到 PDF 檔案：{file_path}")
+        return path.read_bytes()
+
+    def pdf_file_exists(self, file_path: str) -> bool:
+        return Path(file_path).is_file()
+
+    def replace_pdf_file(self, record_id: int, filename: str, content: bytes) -> None:
+        rec = self.get_pdf_record(record_id)
+        if not rec:
+            raise ValueError(f"找不到課件記錄：{record_id}")
+
+        old_path = rec["file_path"]
+        new_path = self.store_pdf_file(filename, content)
+        cur = self.conn.cursor()
+        cur.execute(
+            "UPDATE pdf_records SET file_path = ? WHERE id = ?",
+            (new_path, record_id),
+        )
+        self.conn.commit()
+        if old_path != new_path:
+            self.delete_stored_pdf(old_path)
+
+    def delete_stored_pdf(self, file_path: str) -> None:
+        Path(file_path).unlink(missing_ok=True)
+
     def update_subject(self, record_id: int, subject: str):
         cur = self.conn.cursor()
         cur.execute(
@@ -121,11 +157,7 @@ class StudyDB:
         # 先取得檔案路徑
         rec = self.get_pdf_record(record_id)
         if rec:
-            # 刪除實體檔案
-            try:
-                Path(rec["file_path"]).unlink(missing_ok=True)
-            except Exception:
-                pass
+            self.delete_stored_pdf(rec["file_path"])
 
         # 刪除相關資料（外鍵約束會自動處理，但為保險起見手動刪除）
         cur = self.conn.cursor()

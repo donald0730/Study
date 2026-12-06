@@ -5,15 +5,13 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from datetime import datetime
-from pathlib import Path
 from typing import List
 
 import streamlit as st
 from dotenv import load_dotenv
 
-from src.pdf_parser import load_and_chunk_pdf, merge_chunks_for_llm, PDFChunk
+from src.pdf_parser import load_and_chunk_pdf_bytes, merge_chunks_for_llm, PDFChunk
 from src.deepseek_client import DeepSeekClient
 from src.prompts import (
     SYSTEM_ROLE,
@@ -43,6 +41,9 @@ deepseek_api_key = st.secrets.get(
 )
 supabase_url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL", ""))
 supabase_key = st.secrets.get("SUPABASE_ANON_KEY", os.getenv("SUPABASE_ANON_KEY", ""))
+supabase_storage_key = st.secrets.get(
+    "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+)
 
 if "deepseek_api_key" not in st.session_state:
     st.session_state.deepseek_api_key = deepseek_api_key
@@ -61,7 +62,9 @@ if "deepseek_client" not in st.session_state:
 if "db" not in st.session_state:
     if st.session_state.db_source == "Supabase":
         try:
-            st.session_state.db = SupabaseDB(supabase_url, supabase_key)
+            st.session_state.db = SupabaseDB(
+                supabase_url, supabase_key, supabase_storage_key
+            )
         except Exception as exc:
             st.session_state.db = StudyDB()
             st.session_state.db_source = "SQLite"
@@ -100,32 +103,30 @@ if st.session_state.target_pdf_id is not None:
     target_id = st.session_state.target_pdf_id
     rec = st.session_state.db.get_pdf_record(target_id)
     if rec:
-        file_path = rec["file_path"]
-        from pathlib import Path
-        if Path(file_path).exists():
-            try:
-                chunks = load_and_chunk_pdf(file_path, source_name=rec["filename"])
-                st.session_state.chunks = chunks
-                st.session_state.pdf_name = rec["filename"]
-                st.session_state.current_pdf_record_id = target_id
-                st.session_state.target_pdf_id = None  # 清除，避免重複載入
+        try:
+            chunks = load_and_chunk_pdf_bytes(
+                st.session_state.db.load_pdf_file(rec["file_path"]),
+                source_name=rec["filename"],
+            )
+            st.session_state.chunks = chunks
+            st.session_state.pdf_name = rec["filename"]
+            st.session_state.current_pdf_record_id = target_id
+            st.session_state.target_pdf_id = None  # 清除，避免重複載入
 
-                # 同時從資料庫載入已儲存的知識圖譜（不會再花 DeepSeek 錢）
-                saved_km = st.session_state.db.get_latest_knowledge_map(target_id)
-                if saved_km:
-                    st.session_state.knowledge_map = saved_km
-                    st.success(
-                        f"✅ 已載入：{rec['filename']}（共 {len(chunks)} 個頁面切塊，知識圖譜已還原）"
-                    )
-                else:
-                    st.session_state.knowledge_map = ""
-                    st.warning(
-                        f"✅ 已載入：{rec['filename']}（共 {len(chunks)} 個頁面切塊，但尚未產生知識圖譜，請點擊「開始解構課件」生成）"
-                    )
-            except Exception as exc:
-                st.error(f"載入失敗：{exc}")
-        else:
-            st.error(f"找不到 PDF 檔案：{file_path}")
+            # 同時從資料庫載入已儲存的知識圖譜（不會再花 DeepSeek 錢）
+            saved_km = st.session_state.db.get_latest_knowledge_map(target_id)
+            if saved_km:
+                st.session_state.knowledge_map = saved_km
+                st.success(
+                    f"✅ 已載入：{rec['filename']}（共 {len(chunks)} 個頁面切塊，知識圖譜已還原）"
+                )
+            else:
+                st.session_state.knowledge_map = ""
+                st.warning(
+                    f"✅ 已載入：{rec['filename']}（共 {len(chunks)} 個頁面切塊，但尚未產生知識圖譜，請點擊「開始解構課件」生成）"
+                )
+        except Exception as exc:
+            st.error(f"載入失敗：{exc}")
             st.session_state.target_pdf_id = None
     else:
         st.error("找不到該課件記錄")
@@ -165,7 +166,9 @@ with st.sidebar:
         st.session_state.db_source = new_source
         if new_source == "Supabase":
             try:
-                st.session_state.db = SupabaseDB(supabase_url, supabase_key)
+                st.session_state.db = SupabaseDB(
+                    supabase_url, supabase_key, supabase_storage_key
+                )
             except Exception as exc:
                 st.session_state.db_source = "SQLite"
                 st.session_state.db = StudyDB()
@@ -204,21 +207,12 @@ with st.sidebar:
         else:
             with st.spinner("正在萃取 PDF 文字並切塊..."):
                 try:
-                    # 將上傳檔案寫入暫存檔
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-                        tmp.write(uploaded_file.read())
-                        tmp_path = tmp.name
-
-                    chunks = load_and_chunk_pdf(tmp_path, source_name=uploaded_file.name)
+                    pdf_bytes = uploaded_file.getvalue()
+                    chunks = load_and_chunk_pdf_bytes(
+                        pdf_bytes, source_name=uploaded_file.name
+                    )
                     st.session_state.chunks = chunks
                     st.session_state.pdf_name = uploaded_file.name
-
-                    # 儲存 PDF 檔案到本地 uploads 資料夾
-                    uploads_dir = Path("data/uploads")
-                    uploads_dir.mkdir(parents=True, exist_ok=True)
-                    saved_pdf_path = uploads_dir / uploaded_file.name
-                    with open(saved_pdf_path, "wb") as f:
-                        f.write(uploaded_file.getbuffer())
 
                     # 檢查是否已有相同檔名的課件（防重複上傳）
                     existing_rec = st.session_state.db.get_pdf_record_by_filename(uploaded_file.name)
@@ -237,10 +231,14 @@ with st.sidebar:
                         )
                         if dup_action == "📂 載入現有課件（不重複上傳）":
                             should_proceed = False
+                            if not st.session_state.db.pdf_file_exists(
+                                existing_rec["file_path"]
+                            ):
+                                st.session_state.db.replace_pdf_file(
+                                    existing_rec["id"], uploaded_file.name, pdf_bytes
+                                )
                             st.session_state.current_pdf_record_id = existing_rec["id"]
-                            st.session_state.chunks = load_and_chunk_pdf(
-                                existing_rec["file_path"], source_name=existing_rec["filename"]
-                            )
+                            st.session_state.chunks = chunks
                             st.session_state.pdf_name = existing_rec["filename"]
                             saved_km = st.session_state.db.get_latest_knowledge_map(existing_rec["id"])
                             if saved_km:
@@ -250,12 +248,19 @@ with st.sidebar:
                     if should_proceed:
                         # 儲存 PDF 紀錄到資料庫（包含科目）
                         subject_value = subject_input.strip() if subject_input.strip() else "未分類"
-                        pdf_record_id = st.session_state.db.save_pdf_record(
-                            filename=uploaded_file.name,
-                            file_path=str(saved_pdf_path),
-                            total_pages=len(chunks),
-                            subject=subject_value,
+                        saved_pdf_path = st.session_state.db.store_pdf_file(
+                            uploaded_file.name, pdf_bytes
                         )
+                        try:
+                            pdf_record_id = st.session_state.db.save_pdf_record(
+                                filename=uploaded_file.name,
+                                file_path=saved_pdf_path,
+                                total_pages=len(chunks),
+                                subject=subject_value,
+                            )
+                        except Exception:
+                            st.session_state.db.delete_stored_pdf(saved_pdf_path)
+                            raise
                         st.session_state.current_pdf_record_id = pdf_record_id
 
                         # 合併內容供 LLM 使用（保留頁碼來源追蹤）

@@ -32,7 +32,6 @@ else:
                 filename = rec["filename"]
                 total_pages = rec["total_pages"]
                 upload_date = rec["upload_date"][:10]
-                file_path = rec["file_path"]
                 current_subject = rec.get("subject") or "未分類"
 
                 # 科目輸入框（可編輯）
@@ -65,7 +64,7 @@ else:
                 # 知識圖譜狀態
                 km = db.get_latest_knowledge_map(rec_id)
                 km_status = "✅ 已生成" if km else "❌ 未生成"
-                st.write(f"**知識圖譜：** {km_status} | **檔案路徑：** `{file_path}`")
+                st.write(f"**知識圖譜：** {km_status}")
 
                 if km:
                     st.markdown("### 知識圖譜預覽")

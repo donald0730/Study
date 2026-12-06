@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from io import BytesIO
 from typing import List, Optional
 
 try:
@@ -29,11 +30,9 @@ class PDFChunk:
     source: str = ""  # 檔案名稱
 
 
-def extract_text_with_pypdf(file_path: str) -> List[PDFChunk]:
-    """使用 pypdf 萃取文字，以頁為單位切塊"""
-    reader = PdfReader(file_path)
+def _chunks_from_pages(pages) -> List[PDFChunk]:
     chunks: List[PDFChunk] = []
-    for page_idx, page in enumerate(reader.pages, start=1):
+    for page_idx, page in enumerate(pages, start=1):
         text = page.extract_text() or ""
         text = text.strip()
         if not text:
@@ -44,37 +43,32 @@ def extract_text_with_pypdf(file_path: str) -> List[PDFChunk]:
     return chunks
 
 
+def extract_text_with_pypdf(file_path: str) -> List[PDFChunk]:
+    """使用 pypdf 萃取文字，以頁為單位切塊"""
+    return _chunks_from_pages(PdfReader(file_path).pages)
+
+
 def extract_text_with_pdfplumber(file_path: str) -> List[PDFChunk]:
     """使用 pdfplumber 萃取文字（備用，適合表格與複雜排版）"""
-    chunks: List[PDFChunk] = []
     with pdfplumber.open(file_path) as pdf:
-        for page_idx, page in enumerate(pdf.pages, start=1):
-            text = page.extract_text() or ""
-            text = text.strip()
-            if not text:
-                continue
-            chunks.append(
-                PDFChunk(text=text, page=page_idx, chunk_index=len(chunks) + 1)
-            )
-    return chunks
+        return _chunks_from_pages(pdf.pages)
 
 
-def load_and_chunk_pdf(file_path: str, source_name: Optional[str] = None) -> List[PDFChunk]:
-    """主入口：優先 pypdf，失敗時自動 fallback 到 pdfplumber"""
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"找不到 PDF 檔案：{file_path}")
-
+def _load_and_chunk_pdf_source(source, source_name: Optional[str]) -> List[PDFChunk]:
     chunks: List[PDFChunk] = []
 
     if _PYPDF_AVAILABLE:
         try:
-            chunks = extract_text_with_pypdf(file_path)
+            chunks = _chunks_from_pages(PdfReader(source).pages)
         except Exception:
             chunks = []
 
     if not chunks and _PDFPLUMBER_AVAILABLE:
         try:
-            chunks = extract_text_with_pdfplumber(file_path)
+            if hasattr(source, "seek"):
+                source.seek(0)
+            with pdfplumber.open(source) as pdf:
+                chunks = _chunks_from_pages(pdf.pages)
         except Exception:
             chunks = []
 
@@ -84,9 +78,26 @@ def load_and_chunk_pdf(file_path: str, source_name: Optional[str] = None) -> Lis
         )
 
     if source_name:
-        for c in chunks:
-            c.source = source_name
+        for chunk in chunks:
+            chunk.source = source_name
     return chunks
+
+
+def load_and_chunk_pdf(file_path: str, source_name: Optional[str] = None) -> List[PDFChunk]:
+    """主入口：優先 pypdf，失敗時自動 fallback 到 pdfplumber"""
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"找不到 PDF 檔案：{file_path}")
+
+    return _load_and_chunk_pdf_source(file_path, source_name)
+
+
+def load_and_chunk_pdf_bytes(
+    pdf_bytes: bytes, source_name: Optional[str] = None
+) -> List[PDFChunk]:
+    """從記憶體中的 PDF bytes 萃取文字，避免雲端部署依賴本機檔案。"""
+    if not pdf_bytes:
+        raise ValueError("PDF 檔案是空的。")
+    return _load_and_chunk_pdf_source(BytesIO(pdf_bytes), source_name)
 
 
 def merge_chunks_for_llm(chunks: List[PDFChunk], max_chars: int = 12000) -> str:

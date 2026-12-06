@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from supabase import create_client, Client
 
 load_dotenv()
+
+PDF_STORAGE_BUCKET = "study-pdfs"
 
 _SETUP_SQL = """
 -- Copy to Supabase SQL Editor and run once
@@ -97,9 +101,11 @@ class SupabaseDB:
         self,
         supabase_url: Optional[str] = None,
         supabase_key: Optional[str] = None,
+        storage_key: Optional[str] = None,
     ):
         supabase_url = supabase_url or os.getenv("SUPABASE_URL")
         supabase_key = supabase_key or os.getenv("SUPABASE_ANON_KEY")
+        storage_key = storage_key or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
         if not supabase_url or not supabase_key:
             raise ValueError(
@@ -108,6 +114,61 @@ class SupabaseDB:
             )
 
         self.client: Client = create_client(supabase_url, supabase_key)
+        self.storage_client: Optional[Client] = (
+            create_client(supabase_url, storage_key) if storage_key else None
+        )
+
+    def _get_storage_bucket(self):
+        if self.storage_client is None:
+            raise ValueError(
+                "SUPABASE_SERVICE_ROLE_KEY 未設定。請把它加入本機 .env "
+                "或雲端部署平台的 Secrets，才能使用私人 PDF Storage。"
+            )
+        return self.storage_client.storage.from_(PDF_STORAGE_BUCKET)
+
+    @staticmethod
+    def pdf_file_exists(file_path: str) -> bool:
+        return file_path.startswith("pdfs/")
+
+    def store_pdf_file(self, filename: str, content: bytes) -> str:
+        extension = Path(filename).suffix.lower() or ".pdf"
+        storage_path = f"pdfs/{uuid4().hex}{extension}"
+        self._get_storage_bucket().upload(
+            storage_path,
+            content,
+            file_options={"content-type": "application/pdf", "upsert": "false"},
+        )
+        return storage_path
+
+    def load_pdf_file(self, file_path: str) -> bytes:
+        if not self.pdf_file_exists(file_path):
+            raise FileNotFoundError(
+                "這筆課件紀錄仍指向舊主機的本機檔案。請重新上傳該 PDF，"
+                "系統會將它遷移到 Supabase Storage。"
+            )
+        return bytes(self._get_storage_bucket().download(file_path))
+
+    def delete_stored_pdf(self, file_path: str) -> None:
+        if self.pdf_file_exists(file_path):
+            self._get_storage_bucket().remove([file_path])
+
+    def replace_pdf_file(self, record_id: int, filename: str, content: bytes) -> None:
+        rec = self.get_pdf_record(record_id)
+        if not rec:
+            raise ValueError(f"找不到課件記錄：{record_id}")
+
+        old_path = rec["file_path"]
+        new_path = self.store_pdf_file(filename, content)
+        try:
+            self.client.table("pdf_records").update(
+                {"file_path": new_path}
+            ).eq("id", record_id).execute()
+        except Exception:
+            self.delete_stored_pdf(new_path)
+            raise
+
+        if old_path != new_path:
+            self.delete_stored_pdf(old_path)
 
     def save_pdf_record(
         self,
@@ -136,7 +197,10 @@ class SupabaseDB:
         self.client.table("pdf_records").update({"last_page": page}).eq("id", record_id).execute()
 
     def delete_pdf_record(self, record_id: int) -> None:
+        record = self.get_pdf_record(record_id)
         self.client.table("pdf_records").delete().eq("id", record_id).execute()
+        if record:
+            self.delete_stored_pdf(record["file_path"])
 
     def get_all_pdf_records(self) -> List[Dict[str, Any]]:
         resp = (

@@ -17,9 +17,8 @@ from datetime import datetime
 import streamlit as st
 from typing import List, Optional
 
-from src.pdf_parser import load_and_chunk_pdf, PDFChunk, merge_chunks_for_llm
+from src.pdf_parser import load_and_chunk_pdf_bytes, PDFChunk, merge_chunks_for_llm
 from src.deepseek_client import DeepSeekClient
-from src.database import StudyDB
 from src.prompts import (
     SYSTEM_ROLE,
     KNOWLEDGE_MAP_PROMPT,
@@ -70,43 +69,40 @@ with st.sidebar:
 
     uploaded_file = st.file_uploader("或上傳新的 PDF", type=["pdf"])
     if uploaded_file is not None:
-        import tempfile
-        from pathlib import Path
-        import os
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp.write(uploaded_file.read())
-            tmp_path = tmp.name
-
         try:
-            chunks_tmp = load_and_chunk_pdf(tmp_path, source_name=uploaded_file.name)
-            uploads_dir = Path("data/uploads")
-            uploads_dir.mkdir(parents=True, exist_ok=True)
-            saved_path = uploads_dir / uploaded_file.name
-            with open(saved_path, "wb") as f:
-                f.write(uploaded_file.getbuffer())
+            pdf_bytes = uploaded_file.getvalue()
+            chunks_tmp = load_and_chunk_pdf_bytes(
+                pdf_bytes, source_name=uploaded_file.name
+            )
 
             # 檢查是否已有相同檔名的課件（防重複上傳）
             existing_rec = db.get_pdf_record_by_filename(uploaded_file.name)
             if existing_rec:
+                if not db.pdf_file_exists(existing_rec["file_path"]):
+                    db.replace_pdf_file(
+                        existing_rec["id"], uploaded_file.name, pdf_bytes
+                    )
                 st.warning(
                     f"⚠️ 課件「{uploaded_file.name}」已經上傳過（上傳日期：{existing_rec['upload_date'][:10]}）"
                 )
                 selected_id = existing_rec["id"]
                 st.info(f"📂 已載入現有課件：{existing_rec['filename']}")
             else:
-                pdf_record_id = db.save_pdf_record(
-                    filename=uploaded_file.name,
-                    file_path=str(saved_path),
-                    total_pages=len(chunks_tmp),
-                    subject="未分類",
-                )
+                saved_path = db.store_pdf_file(uploaded_file.name, pdf_bytes)
+                try:
+                    pdf_record_id = db.save_pdf_record(
+                        filename=uploaded_file.name,
+                        file_path=saved_path,
+                        total_pages=len(chunks_tmp),
+                        subject="未分類",
+                    )
+                except Exception:
+                    db.delete_stored_pdf(saved_path)
+                    raise
                 selected_id = pdf_record_id
                 st.success(f"已上傳：{uploaded_file.name}（共 {len(chunks_tmp)} 頁）")
         except Exception as exc:
             st.error(f"上傳失敗：{exc}")
-        finally:
-            os.unlink(tmp_path)
 
     resume_clicked = False
     if selected_id is not None:
@@ -150,7 +146,14 @@ with st.sidebar:
         else:
             rec = db.get_pdf_record(km_pdf_id)
             if rec:
-                chunks_loaded = load_and_chunk_pdf(rec["file_path"], source_name=rec["filename"])
+                try:
+                    chunks_loaded = load_and_chunk_pdf_bytes(
+                        db.load_pdf_file(rec["file_path"]),
+                        source_name=rec["filename"],
+                    )
+                except Exception as exc:
+                    st.error(f"無法載入課件 PDF：{exc}")
+                    st.stop()
                 context = merge_chunks_for_llm(chunks_loaded)
                 with st.spinner("AI 正在生成知識圖譜，請稍候..."):
                     user_prompt = KNOWLEDGE_MAP_PROMPT.format(context=context)
@@ -172,7 +175,16 @@ with st.sidebar:
             st.error("請先輸入 DeepSeek API Key")
         else:
             rec = db.get_pdf_record(selected_id)
-            chunks_loaded = load_and_chunk_pdf(rec["file_path"], source_name=rec["filename"])
+            try:
+                if rec is None:
+                    raise ValueError(f"找不到課件記錄：{selected_id}")
+                chunks_loaded = load_and_chunk_pdf_bytes(
+                    db.load_pdf_file(rec["file_path"]),
+                    source_name=rec["filename"],
+                )
+            except Exception as exc:
+                st.error(f"無法載入課件 PDF：{exc}")
+                st.stop()
             start_page = min(max(1, int(rec.get("last_page") or 1)), len(chunks_loaded))
             m = re.search(r"Lecture\s*[-_]?\s*(\d+)", rec["filename"], re.IGNORECASE)
             lecture_num = int(m.group(1)) if m else 1

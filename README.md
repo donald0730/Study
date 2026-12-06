@@ -37,13 +37,21 @@ ALTER TABLE pdf_records ADD COLUMN IF NOT EXISTS last_page INTEGER DEFAULT 1;
 NOTIFY pgrst, 'reload schema';
 ```
 
-雲端部署可在 Streamlit Secrets 設定 `DEEPSEEK_API_KEY`、`SUPABASE_URL` 和 `SUPABASE_ANON_KEY`。有 Supabase 設定時，App 會預設連線雲端資料庫，並預填 DeepSeek API Key；未設定時則使用本機 SQLite。
+雲端部署可在 Streamlit Secrets 設定 `DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY` 和 `APP_PASSWORD`。有 Supabase 設定時，App 會預設連線雲端資料庫，並預填 DeepSeek API Key；未設定時則使用本機 SQLite。
 
 ```toml
 DEEPSEEK_API_KEY = "your-deepseek-api-key"
 SUPABASE_URL = "https://your-project.supabase.co"
 SUPABASE_ANON_KEY = "your-supabase-anon-key"
+SUPABASE_SERVICE_ROLE_KEY = "your-supabase-service-role-key"
+APP_PASSWORD = "your-app-password"
 ```
+
+### 私人 PDF 雲端儲存
+
+在 Supabase Dashboard 的 **Storage** 建立名為 `study-pdfs` 的 **Private** bucket。App 透過伺服器端的 `SUPABASE_SERVICE_ROLE_KEY` 上傳、下載及刪除 PDF，因此不需要為 `anon` role 開放 bucket policy。Service role key 有完整權限，只能放在本機 `.env` 或部署平台的 Secrets，絕不可提交到 GitHub。
+
+舊有 Supabase 課件記錄若仍指向舊主機的本機檔案，請重新上傳相同 PDF；App 會將檔案遷移至 bucket，並保留原有學習記錄。
 
 ## 核心功能 (Phase 1)
 1. **PDF 深度解析**：上傳課件 PDF，自動萃取文字與切塊，保留頁碼來源追蹤。
