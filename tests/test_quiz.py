@@ -2,7 +2,11 @@ import json
 import unittest
 
 from src.prompts import QUIZ_PROMPT
-from src.quiz import format_quiz_questions_for_history, parse_quiz_response
+from src.quiz import (
+    format_quiz_questions_for_history,
+    parse_chapter_review_response,
+    parse_quiz_response,
+)
 
 
 def make_quiz_payload():
@@ -35,6 +39,27 @@ class QuizResponseTests(unittest.TestCase):
         self.assertEqual(len(questions), 5)
         self.assertEqual(questions[0]["correct_option"], "B")
         self.assertEqual(questions[0]["options"]["B"], "The second choice")
+
+    def test_parses_three_chapter_revision_questions_and_takeaways(self):
+        payload = {
+            "takeaways_markdown": "## Key Takeaways\n- Core concept",
+            "questions": make_quiz_payload()["questions"][:3],
+        }
+
+        review = parse_chapter_review_response(json.dumps(payload))
+
+        self.assertIn("Core concept", review["takeaways_markdown"])
+        self.assertEqual(len(review["questions"]), 3)
+        self.assertEqual(review["questions"][0]["correct_option"], "B")
+
+    def test_rejects_chapter_review_with_wrong_question_count(self):
+        payload = {
+            "takeaways_markdown": "## Key Takeaways\n- Core concept",
+            "questions": make_quiz_payload()["questions"][:2],
+        }
+
+        with self.assertRaisesRegex(ValueError, "正好有 3 題"):
+            parse_chapter_review_response(json.dumps(payload))
 
     def test_rejects_non_english_question_or_options(self):
         payload = make_quiz_payload()

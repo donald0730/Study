@@ -6,7 +6,7 @@
 1. 逐頁進行：每次只講 1-2 頁（或 1 個核心觀念），講完必須停下來。
 2. 雙語對照：中文講解 + 英文關鍵字保留英文。
 3. 互動練習：每頁後出一題英文小練習，等待作答並批改後才能下一頁。
-4. 章節總結：整章結束後給 Key Takeaways + 2-3 題原創英文 MC。
+4. 章節總結：整章結束後先作答 3 題原創英文 MC，提交後才揭曉答案和解析。
 """
 
 from __future__ import annotations
@@ -33,7 +33,37 @@ from src.app_runtime import (
     save_browser_snapshot,
     show_connection_warning,
 )
-from src.tutor_utils import build_page_window, parse_teaching_output
+from src.tutor_utils import (
+    parse_teaching_output,
+    split_page_window_by_history,
+)
+from src.quiz import (
+    CHOICE_LABELS,
+    format_quiz_questions_for_history,
+    parse_chapter_review_response,
+)
+
+
+def tutor_chat(
+    tutor_state: dict[str, Any],
+    user_prompt: str,
+    temperature: float,
+    max_tokens: int,
+) -> str:
+    history = tutor_state.get("api_history", [])
+    response = tutor_state["deepseek_client"].chat(
+        system_prompt=SYSTEM_ROLE_TUTOR,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        conversation_history=history,
+    )
+    tutor_state["api_history"] = [
+        *history,
+        {"role": "user", "content": user_prompt},
+        {"role": "assistant", "content": response},
+    ]
+    return response
 
 
 def render_tutor_markdown(content: str) -> None:
@@ -45,10 +75,7 @@ def render_tutor_markdown(content: str) -> None:
 def render_page_followup(
     tutor_state: dict[str, Any],
     db: Any,
-    chunks: List[PDFChunk],
-    page_idx: int,
     page_number: int,
-    unit_end_idx: int,
     end_page_number: int,
 ) -> None:
     st.subheader("💬 想再深入一點？")
@@ -59,8 +86,7 @@ def render_page_followup(
         with st.chat_message(message["role"]):
             render_tutor_markdown(message["content"])
 
-    client = tutor_state.get("deepseek_client")
-    if client is None:
+    if tutor_state.get("deepseek_client") is None:
         st.info("請在側邊欄輸入自己的 DeepSeek API Key，便可繼續追問。")
         return
 
@@ -76,35 +102,22 @@ def render_page_followup(
     with st.chat_message("user"):
         render_tutor_markdown(user_message.strip())
 
-    page_text = "\n\n".join(
-        f"[Page {chunk.page}]\n{chunk.text}"
-        for chunk in chunks[page_idx : unit_end_idx + 1]
-    )
     page_range = (
         str(page_number)
         if end_page_number == page_number
         else f"{page_number}-{end_page_number}"
     )
-    conversation = "\n".join(
-        f"{'Student' if message['role'] == 'user' else 'Tutor'}: {message['content']}"
-        for message in messages[:-1][-20:]
-    )
     prompt = PAGE_FOLLOWUP_PROMPT.format(
         lecture_num=tutor_state["lecture_num"],
         current_page=page_range,
-        page_text=page_text or "(Page source text is currently unavailable.)",
-        teaching_content=tutor_state["teaching_content"],
-        feedback=tutor_state["feedback"],
-        user_answer=tutor_state["user_answer"],
-        conversation=conversation or "(No previous follow-up messages.)",
         latest_message=user_message.strip(),
     )
 
     try:
         with st.spinner("家教正在回應你的追問..."):
-            response = client.chat(
-                system_prompt=SYSTEM_ROLE_TUTOR,
-                user_prompt=prompt,
+            response = tutor_chat(
+                tutor_state,
+                prompt,
                 temperature=0.3,
                 max_tokens=1500,
             )
@@ -360,11 +373,39 @@ with st.sidebar:
             m = re.search(r"Lecture\s*[-_]?\s*(\d+)", rec["filename"], re.IGNORECASE)
             lecture_num = int(m.group(1)) if m else 1
 
-            # 建立 Chat History 會話
-            chat_session_id = db.save_chat_session(
-                pdf_record_id=selected_id,
-                session_name=f"{rec['filename']} - 逐頁家教 Lecture {lecture_num} {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            continue_existing_session = (
+                resume_clicked
+                and T.get("pdf_record_id") == selected_id
+                and T.get("chat_session_id") is not None
             )
+            chat_session_id = (
+                T["chat_session_id"]
+                if continue_existing_session
+                else db.save_chat_session(
+                    pdf_record_id=selected_id,
+                    session_name=f"{rec['filename']} - 逐頁家教 Lecture {lecture_num} {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+                )
+            )
+            api_history = T.get("api_history", []) if continue_existing_session else []
+            api_supplied_through_idx = (
+                T.get("api_supplied_through_idx", start_idx - 1)
+                if continue_existing_session
+                else start_idx - 1
+            )
+            if continue_existing_session and not api_history:
+                api_supplied_through_idx = start_idx - 1
+                try:
+                    api_history = [
+                        {"role": message["role"], "content": message["content"]}
+                        for message in db.get_chat_messages(chat_session_id)
+                        if message.get("role") in ("user", "assistant")
+                    ]
+                    api_supplied_through_idx = start_idx - 1
+                except Exception as exc:
+                    st.warning(
+                        "無法還原這段教學對話的歷史；本輪會從目前頁面開始。"
+                        f"（{type(exc).__name__}: {exc}）"
+                    )
 
             T.update(
                 active=True,
@@ -382,8 +423,13 @@ with st.sidebar:
                 user_answer="",
                 feedback="",
                 chapter_review="",
+                chapter_review_answers={},
+                chapter_review_submitted=False,
+                chapter_review_error="",
                 chat_session_id=chat_session_id,
                 page_chat=[],
+                api_history=api_history,
+                api_supplied_through_idx=api_supplied_through_idx,
                 followup_error="",
                 no_content=False,
                 coverage_warning="",
@@ -455,11 +501,37 @@ if T["phase"] == "teaching":
         with st.spinner(f"家教正在整理第 {current_page_number} 頁附近的內容..."):
             page = chunks[current_idx]
             current_page_number = page.page
-            page_window = build_page_window(chunks, current_idx)
-            context = "\n\n".join(
-                f"[PDF 第 {candidate.page} 頁]\n{candidate.text}"
-                for candidate in page_window
+            supplied_through_idx = T.get(
+                "api_supplied_through_idx", current_idx - 1
             )
+            (
+                page_window,
+                previous_candidates,
+                new_candidates,
+            ) = split_page_window_by_history(
+                chunks,
+                current_idx,
+                supplied_through_idx,
+            )
+            context_parts = []
+            if previous_candidates:
+                previous_pages = ", ".join(
+                    str(candidate.page) for candidate in previous_candidates
+                )
+                context_parts.append(
+                    f"第 {previous_pages} 頁原文已在本對話較早訊息提供，請直接從前文讀取，不要要求重貼。"
+                )
+            if new_candidates:
+                context_parts.append(
+                    "以下是尚未在本對話提供的頁面原文：\n"
+                    + "\n\n".join(
+                        f"[PDF 第 {candidate.page} 頁]\n{candidate.text}"
+                        for candidate in new_candidates
+                    )
+                )
+            context = "\n\n".join(context_parts)
+            if not context:
+                context = "候選頁原文已在本對話較早訊息提供，請直接使用前文，不要要求重貼。"
             user_prompt = PAGE_TEACH_PROMPT.format(
                 current_page=page.page,
                 total_pages=pdf_page_count,
@@ -469,11 +541,15 @@ if T["phase"] == "teaching":
                     str(candidate.page) for candidate in page_window
                 ),
             )
-            response = T["deepseek_client"].chat(
-                system_prompt=SYSTEM_ROLE_TUTOR,
-                user_prompt=user_prompt,
+            response = tutor_chat(
+                T,
+                user_prompt,
                 temperature=0.2,
                 max_tokens=2500,
+            )
+            T["api_supplied_through_idx"] = max(
+                supplied_through_idx,
+                current_idx + len(page_window) - 1,
             )
             parsed = parse_teaching_output(response, page_window, current_idx)
             T["teaching_content"] = parsed.content
@@ -540,10 +616,7 @@ if T["phase"] == "teaching":
         render_page_followup(
             T,
             db,
-            chunks,
-            current_idx,
             current_page_number,
-            unit_end_idx,
             unit_end_page,
         )
         st.divider()
@@ -583,16 +656,11 @@ elif T["phase"] == "checking":
             st.stop()
         with st.spinner("家教正在批改你的答案..."):
             check_prompt = ANSWER_CHECK_PROMPT.format(
-                question=T["teaching_content"],
                 user_answer=T["user_answer"],
-                correct_answer=(
-                    "請根據本頁教過的核心概念判斷；接受有效推理與不同措辭，"
-                    "需要時參考講義內容及已標明的補充背景。"
-                ),
             )
-            feedback = T["deepseek_client"].chat(
-                system_prompt=SYSTEM_ROLE_TUTOR,
-                user_prompt=check_prompt,
+            feedback = tutor_chat(
+                T,
+                check_prompt,
                 temperature=0.3,
                 max_tokens=1500,
             )
@@ -643,10 +711,7 @@ elif T["phase"] == "checking":
     render_page_followup(
         T,
         db,
-        chunks,
-        current_idx,
         current_page_number,
-        unit_end_idx,
         unit_end_page,
     )
     st.divider()
@@ -670,7 +735,7 @@ elif T["phase"] == "checking":
 elif T["phase"] == "review":
     lecture_num = T["lecture_num"]
 
-    if not T["chapter_review"]:
+    if not T["chapter_review"] and not T["chapter_review_error"]:
         if not chunks:
             st.error(
                 "目前已還原本機保存的畫面，但生成章節複習需要網絡連線。"
@@ -685,41 +750,165 @@ elif T["phase"] == "review":
             save_browser_snapshot("tutor")
             st.stop()
         with st.spinner("家教正在準備章節複習題..."):
-            all_text = "\n".join(
-                f"[第 {c.page} 頁]\n{c.text}\n" for c in chunks
-            )
             user_prompt = CHAPTER_REVIEW_PROMPT.format(
                 lecture_num=lecture_num,
-                all_pages_text=all_text[:12000],
             )
-            review = T["deepseek_client"].chat(
-                system_prompt=SYSTEM_ROLE_TUTOR,
-                user_prompt=user_prompt,
+            review = tutor_chat(
+                T,
+                user_prompt,
                 temperature=0.4,
                 max_tokens=3000,
             )
-            T["chapter_review"] = review
+            try:
+                parsed_review = parse_chapter_review_response(review)
+            except ValueError as exc:
+                T["chapter_review_error"] = f"複習內容格式無效：{exc}"
+            else:
+                T["chapter_review"] = review
 
-            # 儲存為 Chat History（章節複習）
-            if T.get("chat_session_id"):
-                db.save_chat_message(
-                    session_id=T["chat_session_id"],
-                    role="user",
-                    content=f"請為 Lecture {lecture_num} 生成章節複習題",
-                )
-                db.save_chat_message(
-                    session_id=T["chat_session_id"],
-                    role="assistant",
-                    content=review,
-                )
+                if T.get("chat_session_id"):
+                    db.save_chat_message(
+                        session_id=T["chat_session_id"],
+                        role="user",
+                        content=f"請為 Lecture {lecture_num} 生成章節複習題",
+                    )
+                    db.save_chat_message(
+                        session_id=T["chat_session_id"],
+                        role="assistant",
+                        content=(
+                            parsed_review["takeaways_markdown"]
+                            + "\n\n"
+                            + format_quiz_questions_for_history(
+                                parsed_review["questions"]
+                            )
+                        ),
+                    )
 
     st.markdown(f"## 🎓 Lecture {lecture_num} 章節複習")
-    render_tutor_markdown(T["chapter_review"])
-    st.divider()
+    review_data = None
+    if T["chapter_review"] and not T["chapter_review_error"]:
+        try:
+            review_data = parse_chapter_review_response(T["chapter_review"])
+        except ValueError as exc:
+            T["chapter_review_error"] = f"已保存的複習內容格式無效：{exc}"
 
-    if st.button("✅ 完成本章學習", type="primary", use_container_width=True):
-        T["phase"] = "completed"
-        save_and_rerun("tutor")
+    if T["chapter_review_error"]:
+        st.error(T["chapter_review_error"])
+        if st.button("🔄 重新生成章節複習", key="tutor_retry_chapter_review"):
+            T["chapter_review"] = ""
+            T["chapter_review_answers"] = {}
+            T["chapter_review_submitted"] = False
+            T["chapter_review_error"] = ""
+            save_and_rerun("tutor")
+    elif review_data is not None:
+        render_tutor_markdown(review_data["takeaways_markdown"])
+        st.divider()
+        st.subheader("📝 MC Revision")
+        st.caption("先完成三題並提交；答案和解析會在提交後顯示。")
+
+        selected_answers = T["chapter_review_answers"]
+        for index, question in enumerate(review_data["questions"]):
+            st.markdown(f"**Question {index + 1}. {question['question']}**")
+            question_choices = ["— 請選擇答案 —"] + [
+                f"{label}. {question['options'][label]}" for label in CHOICE_LABELS
+            ]
+            saved_answer = selected_answers.get(str(index))
+            selected_index = (
+                CHOICE_LABELS.index(saved_answer) + 1
+                if saved_answer in CHOICE_LABELS
+                else 0
+            )
+            selected = st.radio(
+                f"Your answer for question {index + 1}",
+                question_choices,
+                index=selected_index,
+                key=f"tutor_review_{T.get('chat_session_id')}_{index}",
+                disabled=T["chapter_review_submitted"],
+            )
+            if not T["chapter_review_submitted"]:
+                if selected.startswith("—"):
+                    selected_answers.pop(str(index), None)
+                else:
+                    selected_answers[str(index)] = selected[0]
+
+        if not T["chapter_review_submitted"]:
+            if st.button(
+                "提交答案並揭曉解析",
+                type="primary",
+                use_container_width=True,
+                disabled=len(selected_answers) != len(review_data["questions"]),
+            ):
+                T["chapter_review_submitted"] = True
+                answer_lines = [
+                    f"Q{index + 1}: {selected_answers[str(index)]}"
+                    for index in range(len(review_data["questions"]))
+                ]
+                feedback_lines = []
+                score = 0
+                for index, question in enumerate(review_data["questions"]):
+                    selected_option = selected_answers[str(index)]
+                    correct_option = question["correct_option"]
+                    is_correct = selected_option == correct_option
+                    score += int(is_correct)
+                    result = "Correct" if is_correct else "Incorrect"
+                    feedback_lines.append(
+                        f"Q{index + 1}: {result}. Correct answer: "
+                        f"{correct_option}. {question['explanation_en']} "
+                        f"{question['explanation_zh']}"
+                    )
+                user_record = "MC Revision answers: " + ", ".join(answer_lines)
+                assistant_record = (
+                    f"Score: {score}/{len(review_data['questions'])}\n"
+                    + "\n".join(feedback_lines)
+                )
+                T["api_history"] = [
+                    *T.get("api_history", []),
+                    {"role": "user", "content": user_record},
+                    {"role": "assistant", "content": assistant_record},
+                ]
+                if T.get("chat_session_id"):
+                    db.save_chat_message(
+                        session_id=T["chat_session_id"],
+                        role="user",
+                        content=user_record,
+                    )
+                    db.save_chat_message(
+                        session_id=T["chat_session_id"],
+                        role="assistant",
+                        content=assistant_record,
+                    )
+                save_and_rerun("tutor")
+        else:
+            score = sum(
+                T["chapter_review_answers"].get(str(index))
+                == question["correct_option"]
+                for index, question in enumerate(review_data["questions"])
+            )
+            st.success(f"你的分數：{score}/{len(review_data['questions'])}")
+            for index, question in enumerate(review_data["questions"]):
+                selected_option = T["chapter_review_answers"].get(str(index))
+                correct_option = question["correct_option"]
+                if selected_option == correct_option:
+                    st.success(f"Question {index + 1}: 正確")
+                else:
+                    st.error(
+                        f"Question {index + 1}: 正確答案是 "
+                        f"{correct_option}. {question['options'][correct_option]}"
+                    )
+                st.markdown(f"**Explanation:** {question['explanation_en']}")
+                st.markdown(f"**解釋：** {question['explanation_zh']}")
+                if question["source_page"]:
+                    st.caption(f"Source page: {question['source_page']}")
+
+        st.divider()
+        if st.button(
+            "✅ 完成本章學習",
+            type="primary",
+            use_container_width=True,
+            disabled=not T["chapter_review_submitted"],
+        ):
+            T["phase"] = "completed"
+            save_and_rerun("tutor")
 
 elif T["phase"] == "completed":
     st.success(f"🎉 Lecture {T['lecture_num']} 已全部學習完畢！")
@@ -731,6 +920,9 @@ elif T["phase"] == "completed":
             current_page_idx=0,
             teaching_content="",
             chapter_review="",
+            chapter_review_answers={},
+            chapter_review_submitted=False,
+            chapter_review_error="",
             page_chat=[],
             followup_error="",
         )

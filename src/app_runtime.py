@@ -49,8 +49,13 @@ _TUTOR_FIELDS = (
     "user_answer",
     "feedback",
     "chapter_review",
+    "chapter_review_answers",
+    "chapter_review_submitted",
+    "chapter_review_error",
     "chat_session_id",
     "page_chat",
+    "api_history",
+    "api_supplied_through_idx",
     "followup_error",
     "no_content",
     "coverage_warning",
@@ -73,8 +78,13 @@ _TUTOR_DEFAULTS = {
     "user_answer": "",
     "feedback": "",
     "chapter_review": "",
+    "chapter_review_answers": {},
+    "chapter_review_submitted": False,
+    "chapter_review_error": "",
     "chat_session_id": None,
     "page_chat": [],
+    "api_history": [],
+    "api_supplied_through_idx": -1,
     "followup_error": "",
     "no_content": False,
     "coverage_warning": "",
@@ -188,6 +198,7 @@ def _restore_snapshot(snapshot: Dict[str, Any]) -> None:
         "user_answer",
         "feedback",
         "chapter_review",
+        "chapter_review_error",
         "followup_error",
         "coverage_warning",
         "progress_warning",
@@ -207,6 +218,35 @@ def _restore_snapshot(snapshot: Dict[str, Any]) -> None:
         ]
     else:
         tutor["page_chat"] = []
+    review_answers = tutor.get("chapter_review_answers")
+    if isinstance(review_answers, dict):
+        tutor["chapter_review_answers"] = {
+            str(index): answer
+            for key, answer in review_answers.items()
+            if (index := _as_int(key)) is not None
+            and index >= 0
+            and answer in ("A", "B", "C", "D")
+        }
+    else:
+        tutor["chapter_review_answers"] = {}
+    if not isinstance(tutor.get("chapter_review_submitted"), bool):
+        tutor["chapter_review_submitted"] = False
+    api_history = tutor.get("api_history")
+    if isinstance(api_history, list):
+        tutor["api_history"] = [
+            {"role": message["role"], "content": message["content"]}
+            for message in api_history
+            if isinstance(message, dict)
+            and message.get("role") in ("user", "assistant")
+            and isinstance(message.get("content"), str)
+        ]
+    else:
+        tutor["api_history"] = []
+    tutor["api_supplied_through_idx"] = _as_int(
+        tutor.get("api_supplied_through_idx"), -1
+    )
+    if tutor["total_pages"] and tutor["api_supplied_through_idx"] >= tutor["total_pages"]:
+        tutor["api_supplied_through_idx"] = tutor["total_pages"] - 1
     if tutor.get("phase") not in ("selecting", "teaching", "checking", "review", "completed"):
         tutor["phase"] = "selecting"
     if tutor["pdf_record_id"] is not None and tutor["pdf_record_id"] < 1:

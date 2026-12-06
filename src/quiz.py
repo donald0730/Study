@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TypedDict
+from typing import Any, TypedDict
 
 
 CHOICE_LABELS = ("A", "B", "C", "D")
@@ -18,8 +18,12 @@ class QuizQuestion(TypedDict):
     source_page: str
 
 
-def parse_quiz_response(response: str) -> list[QuizQuestion]:
-    """Validate the structured quiz before rendering any answer key."""
+class ChapterReview(TypedDict):
+    takeaways_markdown: str
+    questions: list[QuizQuestion]
+
+
+def _decode_json_response(response: str) -> dict[str, Any]:
     content = response.strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*", "", content, count=1, flags=re.IGNORECASE)
@@ -28,9 +32,20 @@ def parse_quiz_response(response: str) -> list[QuizQuestion]:
     try:
         payload = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise ValueError("AI 回傳的題目格式不是有效 JSON，請重新生成。") from exc
+        raise ValueError("AI 回傳的內容不是有效 JSON，請重新生成。") from exc
 
-    if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list):
+    if not isinstance(payload, dict):
+        raise ValueError("AI 回傳的內容格式錯誤，請重新生成。")
+    return payload
+
+
+def parse_quiz_response(
+    response: str,
+    expected_count: int = 5,
+) -> list[QuizQuestion]:
+    """Validate a structured quiz before rendering any answer key."""
+    payload = _decode_json_response(response)
+    if not isinstance(payload.get("questions"), list):
         raise ValueError("AI 回傳的題目缺少 questions 清單，請重新生成。")
 
     questions: list[QuizQuestion] = []
@@ -75,9 +90,25 @@ def parse_quiz_response(response: str) -> list[QuizQuestion]:
             }
         )
 
-    if len(questions) != 5:
-        raise ValueError("自測卷必須正好有 5 題，請重新生成。")
+    if len(questions) != expected_count:
+        raise ValueError(f"選擇題必須正好有 {expected_count} 題，請重新生成。")
     return questions
+
+
+def parse_chapter_review_response(response: str) -> ChapterReview:
+    payload = _decode_json_response(response)
+    takeaways = payload.get("takeaways_markdown")
+    if not isinstance(takeaways, str) or not takeaways.strip():
+        raise ValueError("章節複習缺少重點摘要，請重新生成。")
+
+    questions = parse_quiz_response(
+        json.dumps({"questions": payload.get("questions")}, ensure_ascii=False),
+        expected_count=3,
+    )
+    return {
+        "takeaways_markdown": takeaways.strip(),
+        "questions": questions,
+    }
 
 
 def format_quiz_questions_for_history(questions: list[QuizQuestion]) -> str:

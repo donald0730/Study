@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional, Sequence, TypedDict
 
 from openai import OpenAI
+
+
+class ChatMessage(TypedDict):
+    role: Literal["user", "assistant"]
+    content: str
 
 
 class DeepSeekClient:
@@ -30,12 +35,14 @@ class DeepSeekClient:
         user_prompt: str,
         temperature: float = 0.3,
         max_tokens: int = 4000,
+        conversation_history: Sequence[ChatMessage] = (),
     ) -> str:
         """安全呼叫 DeepSeek，回傳純文字內容。"""
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
                 {"role": "system", "content": system_prompt},
+                *conversation_history,
                 {"role": "user", "content": user_prompt},
             ],
             temperature=temperature,

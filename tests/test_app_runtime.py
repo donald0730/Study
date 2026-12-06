@@ -34,7 +34,19 @@ class AppRuntimeTests(unittest.TestCase):
                 "no_content": True,
                 "coverage_warning": "Check the page range",
                 "teaching_content": "Saved lesson",
+                "api_history": [
+                    {"role": "user", "content": "Teach pages 1-2"},
+                    {"role": "assistant", "content": "Saved previous lesson"},
+                    {"role": "system", "content": "Invalid history role"},
+                ],
+                "api_supplied_through_idx": "4",
                 "user_answer": "Saved answer",
+                "chapter_review_answers": {
+                    "0": "A",
+                    "1": "E",
+                    "invalid": "B",
+                },
+                "chapter_review_submitted": True,
                 "page_chat": [
                     {"role": "user", "content": "Explain it again"},
                     {"role": "system", "content": "Invalid role"},
@@ -58,7 +70,17 @@ class AppRuntimeTests(unittest.TestCase):
             state.tutor["coverage_warning"], "Check the page range"
         )
         self.assertEqual(state.tutor["teaching_content"], "Saved lesson")
+        self.assertEqual(
+            state.tutor["api_history"],
+            [
+                {"role": "user", "content": "Teach pages 1-2"},
+                {"role": "assistant", "content": "Saved previous lesson"},
+            ],
+        )
+        self.assertEqual(state.tutor["api_supplied_through_idx"], 4)
         self.assertEqual(state.tutor["user_answer"], "Saved answer")
+        self.assertEqual(state.tutor["chapter_review_answers"], {"0": "A"})
+        self.assertTrue(state.tutor["chapter_review_submitted"])
         self.assertEqual(
             state.tutor["page_chat"],
             [{"role": "user", "content": "Explain it again"}],
@@ -74,10 +96,17 @@ class AppRuntimeTests(unittest.TestCase):
             tutor={
                 "active": True,
                 "teaching_content": "Saved lesson",
+                "api_history": [
+                    {"role": "user", "content": "Teach pages 1-2"},
+                    {"role": "assistant", "content": "Saved previous lesson"},
+                ],
+                "api_supplied_through_idx": 4,
                 "current_unit_end_idx": 4,
                 "current_unit_end_page": 5,
                 "no_content": True,
                 "page_chat": [{"role": "user", "content": "Follow-up"}],
+                "chapter_review_answers": {"0": "C", "1": "A"},
+                "chapter_review_submitted": True,
             },
         )
 
@@ -87,9 +116,21 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["auth_token"], "signed-token")
         self.assertEqual(snapshot["home"]["knowledge_map"], "Saved map")
         self.assertEqual(snapshot["tutor"]["teaching_content"], "Saved lesson")
+        self.assertEqual(
+            snapshot["tutor"]["api_history"],
+            [
+                {"role": "user", "content": "Teach pages 1-2"},
+                {"role": "assistant", "content": "Saved previous lesson"},
+            ],
+        )
+        self.assertEqual(snapshot["tutor"]["api_supplied_through_idx"], 4)
         self.assertEqual(snapshot["tutor"]["current_unit_end_idx"], 4)
         self.assertEqual(snapshot["tutor"]["current_unit_end_page"], 5)
         self.assertTrue(snapshot["tutor"]["no_content"])
+        self.assertEqual(
+            snapshot["tutor"]["chapter_review_answers"], {"0": "C", "1": "A"}
+        )
+        self.assertTrue(snapshot["tutor"]["chapter_review_submitted"])
         self.assertEqual(
             snapshot["tutor"]["page_chat"],
             [{"role": "user", "content": "Follow-up"}],

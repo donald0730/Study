@@ -1,7 +1,11 @@
 import unittest
 
 from src.pdf_parser import PDFChunk
-from src.tutor_utils import build_page_window, parse_teaching_output
+from src.tutor_utils import (
+    build_page_window,
+    parse_teaching_output,
+    split_page_window_by_history,
+)
 
 
 class TutorUtilsTests(unittest.TestCase):
@@ -15,6 +19,28 @@ class TutorUtilsTests(unittest.TestCase):
         window = build_page_window(self.chunks, 2)
 
         self.assertEqual([chunk.page for chunk in window], [3, 4, 5, 6])
+
+    def test_window_does_not_repeat_pages_already_in_the_conversation(self):
+        window, previous, new_pages = split_page_window_by_history(
+            self.chunks,
+            start_idx=2,
+            supplied_through_idx=3,
+        )
+
+        self.assertEqual([chunk.page for chunk in window], [3, 4, 5, 6])
+        self.assertEqual([chunk.page for chunk in previous], [3, 4])
+        self.assertEqual([chunk.page for chunk in new_pages], [5, 6])
+
+    def test_window_sends_no_page_text_when_all_candidates_are_in_history(self):
+        window, previous, new_pages = split_page_window_by_history(
+            self.chunks,
+            start_idx=2,
+            supplied_through_idx=5,
+        )
+
+        self.assertEqual([chunk.page for chunk in previous], [3, 4, 5, 6])
+        self.assertEqual(new_pages, [])
+        self.assertEqual(len(window), 4)
 
     def test_valid_grouped_response_advances_through_the_reported_pages(self):
         output = parse_teaching_output(

@@ -34,6 +34,25 @@ def build_page_window(
     return list(chunks[start_idx : start_idx + _MAX_PAGES_PER_TURN])
 
 
+def split_page_window_by_history(
+    chunks: Sequence[PDFChunk],
+    start_idx: int,
+    supplied_through_idx: int,
+) -> tuple[List[PDFChunk], List[PDFChunk], List[PDFChunk]]:
+    page_window = build_page_window(chunks, start_idx)
+    previously_supplied = [
+        chunk
+        for offset, chunk in enumerate(page_window)
+        if start_idx + offset <= supplied_through_idx
+    ]
+    new_pages = [
+        chunk
+        for offset, chunk in enumerate(page_window)
+        if start_idx + offset > supplied_through_idx
+    ]
+    return page_window, previously_supplied, new_pages
+
+
 def parse_teaching_output(
     response: str,
     page_window: Sequence[PDFChunk],
